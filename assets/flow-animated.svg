@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 190" width="880" height="190" role="img" aria-label="Files move between Main profile and Secure Folder">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2e2126"/><stop offset="1" stop-color="#1e2b23"/>
+    </linearGradient>
+    <linearGradient id="arr" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f2a0a6"/><stop offset="1" stop-color="#f7c873"/>
+    </linearGradient>
+  </defs>
+  <rect width="880" height="190" rx="24" fill="url(#bg2)"/>
+  <g font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" text-anchor="middle">
+    <rect x="60" y="45" width="230" height="100" rx="28" fill="#463239"/>
+    <text x="175" y="90" font-size="26" fill="#f6e3e5">Main</text>
+    <text x="175" y="120" font-size="16" fill="#c9a7ad">profile 0</text>
+    <rect x="590" y="45" width="230" height="100" rx="28" fill="#463239"/>
+    <text x="705" y="90" font-size="26" fill="#f6e3e5">Secure Folder</text>
+    <text x="705" y="120" font-size="16" fill="#c9a7ad">profile 10</text>
+    <text x="440" y="58" font-size="17" fill="#f4b8bd">To &#8594;</text>
+    <text x="440" y="152" font-size="17" fill="#f7c873">&#8592; From</text>
+  </g>
+  <path id="toPath" d="M300 78 L580 78" stroke="url(#arr)" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 10" fill="none">
+    <animate attributeName="stroke-dashoffset" dur="0.9s" repeatCount="indefinite" values="12;0"/>
+  </path>
+  <path id="fromPath" d="M580 116 L300 116" stroke="url(#arr)" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 10" fill="none">
+    <animate attributeName="stroke-dashoffset" dur="0.9s" repeatCount="indefinite" values="12;0"/>
+  </path>
+  <circle r="7" fill="#f4b8bd"><animateMotion dur="2.1s" repeatCount="indefinite" path="M300 78 L580 78"/></circle>
+  <circle r="7" fill="#f7c873"><animateMotion dur="2.1s" begin="1.05s" repeatCount="indefinite" path="M580 116 L300 116"/></circle>
+</svg>
