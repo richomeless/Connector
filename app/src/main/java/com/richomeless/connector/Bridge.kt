@@ -89,7 +89,7 @@ object Bridge {
 
     // Bump when ConnectorUserService code changes, so a warm daemon from an
     // older build is replaced instead of reused.
-    private const val SERVICE_VERSION = 2
+    private const val SERVICE_VERSION = 3
 
     @Volatile private var service: IConnectorService? = null
     @Volatile private var serviceConnection: ServiceConnection? = null

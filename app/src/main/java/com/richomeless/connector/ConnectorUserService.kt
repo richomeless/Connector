@@ -133,12 +133,9 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
             ?: throw IllegalStateException("openFile returned no descriptor")
     }
 
-    private fun storedSize(user: Int, rowUri: Uri): Long = try {
-        val cursor = call(
-            providerFor(user), "query", attribution, rowUri,
-            arrayOf("_size"), Bundle(), null
-        ) as? android.database.Cursor
-        cursor?.use { c -> if (c.moveToFirst()) c.getLong(0) else -1L } ?: -1L
+    /** Actual bytes on disk for a row, via fstat on a read descriptor. */
+    private fun actualSize(user: Int, rowUri: Uri): Long = try {
+        openFile(user, rowUri, "r").use { it.statSize }
     } catch (_: Throwable) {
         -1L
     }
@@ -262,6 +259,7 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
                     put("_display_name", name)
                     put("relative_path", rel)
                     put("mime_type", m)
+                    put("is_pending", 1)
                 }
                 insert(dstUser, collection, values)?.let { return it }
             } catch (_: Throwable) {
@@ -288,12 +286,20 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
         } catch (e: Throwable) {
             failure = "${e.javaClass.simpleName}: ${e.message}"
         }
-        val size = storedSize(dstUser, dstUri)
-        if (failure != null || bytes == 0L || (size >= 0 && size != bytes)) {
-            try { delete(dstUser, dstUri) } catch (_: Throwable) {}
-            return "Write failed for $name (sent=$bytes, stored=$size) ${failure ?: ""}".trim()
+        // The _size column lags behind the write (the shell path never saw
+        // this because its verify query ran a JVM-boot later), so measure
+        // the file itself through a fresh descriptor.
+        val size = actualSize(dstUser, dstUri)
+        if (failure == null && bytes > 0 && (size < 0 || size == bytes)) {
+            try {
+                val publish = ContentValues().apply { put("is_pending", 0) }
+                call(providerFor(dstUser), "update", attribution, dstUri, publish, Bundle())
+            } catch (_: Throwable) {
+            }
+            return null
         }
-        return null
+        try { delete(dstUser, dstUri) } catch (_: Throwable) {}
+        return "Write failed for $name (sent=$bytes, stored=$size) ${failure ?: ""}".trim()
     }
 
     // ------------------------------------------------------------------ misc
