@@ -39,7 +39,7 @@
 | 🚫 | **بدون روت** | بيشتغل عبر [Shizuku](https://shizuku.rikka.app/) بصلاحية شل — ما في روت ولا تعديل على النظام |
 | 🖥️ | **سجل حيّ بأسلوب التيرمينال** | كل خطوة بتظهر قدّامك وهي عم تصير، بألوان لكل بروفايل، وتقدر تنسخ اللوج كامل بضغطة على الحشرة 🐞 |
 | 🎨 | **Material You** | الألوان بتتكيّف مع ألوان جهازك، فاتح أو غامق |
-| 🪶 | **خفيف وصامت** | حوالي 2MB بس، بدون أي صلاحية إنترنت، وبدون تتبّع أو إعلانات |
+| 🪶 | **خفيف وصامت** | حوالي 2MB بس، وبدون تتبّع أو إعلانات — الإنترنت يُستخدم فقط لزر فحص التحديثات لما تضغطه بنفسك |
 
 ## 🚀 كيف تستخدمه؟
 
@@ -61,7 +61,7 @@
 | **البروفايلات** | الرئيسي `0` ⇄ المجلد الآمن / البروفايل التاني `10` |
 | **اللغة** | Kotlin 100%، بدون مكتبات واجهة ثقيلة — الواجهة مرسومة برمجيًا |
 | **الاعتماديات** | Shizuku API 13.1.5 فقط |
-| **الصلاحيات** | Shizuku + اهتزاز (Haptics) — **لا إنترنت، لا تخزين واسع، لا تتبّع** |
+| **الصلاحيات** | Shizuku + اهتزاز (Haptics) + إنترنت لفحص التحديثات يدويًا من GitHub — **لا تخزين واسع، لا تتبّع** |
 | **الحجم** | ~2MB |
 | **البناء** | GitHub Actions عند كل تحديث، وإصدار APK جديد تلقائيًا في Releases |
 
@@ -91,7 +91,7 @@ gradle assembleRelease   # يحتاج JDK 17 و Android SDK 35
 <details>
 <summary><b>🇬🇧 English summary</b></summary>
 
-**Connector** moves the newest files between your Android Main profile (user 0) and Secure Folder (user 10) with a single tap — **To** sends, **From** pulls. Pick how many files (1–99) and which folder (Download or Screenshots), or simply share any file to Connector from any app. It ships with an animated home-screen widget, a Quick Settings tile, a live terminal-style log, and Material You colors. No root required: it works through [Shizuku](https://shizuku.rikka.app/), needs no internet permission, and weighs about 2 MB. Requires Android 12+.
+**Connector** moves the newest files between your Android Main profile (user 0) and Secure Folder (user 10) with a single tap — **To** sends, **From** pulls. Pick how many files (1–99) and which folder (Download or Screenshots), or simply share any file to Connector from any app. It ships with an animated home-screen widget, a Quick Settings tile, a live terminal-style log, and Material You colors. No root required: it works through [Shizuku](https://shizuku.rikka.app/), uses the internet only for its manual GitHub update check, and weighs about 2 MB. Requires Android 12+.
 
 </details>
 

@@ -371,25 +371,38 @@ class MainActivity : Activity() {
         gravity = Gravity.CENTER_HORIZONTAL
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(28) }
 
-        addView(TextView(this@MainActivity).apply {
-            text = "GitHub \u00B7 richomeless/Connector \u2197"
-            textSize = 14f
-            setTextColor(onTonal)
-            setPadding(dp(20), dp(11), dp(20), dp(11))
-            isClickable = true
-            contentDescription = "Open Connector on GitHub"
-            val shape = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(tonal) }
-            background = RippleDrawable(
-                ColorStateList.valueOf((onTonal and 0x00FFFFFF) or 0x33000000), shape, null
-            )
-            layoutParams = LinearLayout.LayoutParams(-2, -2)
-            setOnClickListener {
+        fun pill(label: String, desc: String, onClick: (TextView) -> Unit) =
+            TextView(this@MainActivity).apply {
+                text = label
+                textSize = 14f
+                setTextColor(onTonal)
+                setPadding(dp(18), dp(11), dp(18), dp(11))
+                isClickable = true
+                contentDescription = desc
+                val shape = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(tonal) }
+                background = RippleDrawable(
+                    ColorStateList.valueOf((onTonal and 0x00FFFFFF) or 0x33000000), shape, null
+                )
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+                    marginStart = dp(4); marginEnd = dp(4)
+                }
+                setOnClickListener { onClick(this) }
+            }
+
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
+            addView(pill("GitHub \u2197", "Open Connector on GitHub") {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/richomeless/Connector")))
                 } catch (_: Throwable) {
                     Toast.makeText(this@MainActivity, "No browser found", Toast.LENGTH_SHORT).show()
                 }
-            }
+            })
+            addView(pill("Check for updates", "Check GitHub for a newer Connector") { tv ->
+                Updater.onTap(this@MainActivity) { label -> tv.text = label }
+            })
         })
 
         val version = try {
