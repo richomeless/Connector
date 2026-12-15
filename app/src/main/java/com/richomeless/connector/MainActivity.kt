@@ -444,6 +444,23 @@ class MainActivity : Activity() {
             setSelectAllOnFocus(true)
             isCursorVisible = false
             highlightColor = Color.TRANSPARENT
+            // Not focusable at all while not editing, so no selection or caret can
+            // be painted. Tapping the field turns focus back on (see touch listener).
+            isFocusable = false
+            isFocusableInTouchMode = false
+            setOnTouchListener { v, e ->
+                if (e.actionMasked == MotionEvent.ACTION_DOWN && !v.isFocusable) {
+                    v.isFocusable = true
+                    v.isFocusableInTouchMode = true
+                    v.requestFocus()
+                    v.post {
+                        (v as EditText).selectAll()
+                        getSystemService(InputMethodManager::class.java)
+                            .showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                }
+                false
+            }
             setOnClickListener { selectAll() }
             gravity = Gravity.CENTER
             textSize = 20f
@@ -484,6 +501,8 @@ class MainActivity : Activity() {
                     // unless the user has already tapped back into the field.
                     post {
                         if (!hasFocus()) {
+                            isFocusable = false
+                            isFocusableInTouchMode = false
                             Selection.removeSelection(text)
                             highlightColor = Color.TRANSPARENT
                             invalidate()
@@ -500,7 +519,9 @@ class MainActivity : Activity() {
         return group
     }
 
-    // hold a +/- button for 1s: slow repeat that keeps accelerating, a tick on every step
+    // Hold a +/- button: repeating starts after 100ms, then steps stay slow —
+    // the interval only eases from 350ms down to a 200ms floor, so even after
+    // several steps the number never races. A tick on every step.
     private val holdHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var holdFired = false
     private var holdDelay = 350L
@@ -514,12 +535,12 @@ class MainActivity : Activity() {
                 holdFired = true
                 stepCount(step)
                 Haptics.tick(this@MainActivity)
-                holdDelay = (holdDelay * 0.82f).toLong().coerceAtLeast(45L)
+                holdDelay = (holdDelay * 0.92f).toLong().coerceAtLeast(200L)
                 holdHandler.postDelayed(this, holdDelay)
             }
         }
         holdRunnable = r
-        holdHandler.postDelayed(r, 1000L)
+        holdHandler.postDelayed(r, 100L)
     }
 
     private fun stopHold() {
@@ -538,12 +559,18 @@ class MainActivity : Activity() {
         numberField.isCursorVisible = false
         if (numberField.hasFocus()) numberField.clearFocus()
         if (::scroll.isInitialized) scroll.requestFocus()
+        // Fully unfocusable until the field itself is tapped again: an
+        // unfocusable EditText cannot paint a selection or a caret.
+        numberField.isFocusable = false
+        numberField.isFocusableInTouchMode = false
         getSystemService(InputMethodManager::class.java)
             .hideSoftInputFromWindow(numberField.windowToken, 0)
         window.insetsController?.hide(WindowInsets.Type.ime())
         numberField.invalidate()
         numberField.post {
             if (!numberField.hasFocus()) {
+                numberField.isFocusable = false
+                numberField.isFocusableInTouchMode = false
                 Selection.removeSelection(numberField.text)
                 numberField.highlightColor = Color.TRANSPARENT
                 numberField.invalidate()
@@ -556,7 +583,8 @@ class MainActivity : Activity() {
         val down = ev.actionMasked == MotionEvent.ACTION_DOWN ||
             ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN
         if (down && ::numberField.isInitialized) {
-            val editing = numberField.hasFocus() || numberField.isCursorVisible ||
+            val editing = numberField.hasFocus() || numberField.isFocusable ||
+                numberField.isCursorVisible ||
                 numberField.selectionStart != numberField.selectionEnd
             if (editing) {
                 // Compare in screen coordinates, the same space as rawX/rawY.
@@ -582,6 +610,8 @@ class MainActivity : Activity() {
         } else {
             numberField.isCursorVisible = false
             numberField.highlightColor = Color.TRANSPARENT
+            numberField.isFocusable = false
+            numberField.isFocusableInTouchMode = false
             Selection.removeSelection(numberField.text)
         }
         numberField.invalidate()
