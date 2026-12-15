@@ -624,8 +624,11 @@ class MainActivity : Activity() {
         numberField.invalidate()
         Bridge.setCount(this, n)
         // The little scale pulse on every step, around the cell center.
+        // Keep the horizontal growth inside the 3dp side margins so the pink
+        // cell grows a bit without ever touching the +/- buttons; the extra
+        // growth goes vertical, where there is room.
         numberField.animate().cancel()
-        numberField.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90).withEndAction {
+        numberField.animate().scaleX(1.06f).scaleY(1.12f).setDuration(90).withEndAction {
             numberField.animate().scaleX(1f).scaleY(1f).setDuration(260)
                 .setInterpolator(OvershootInterpolator(3f)).start()
         }.start()
