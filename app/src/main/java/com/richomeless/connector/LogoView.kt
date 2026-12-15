@@ -1,6 +1,5 @@
 package com.richomeless.connector
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -9,8 +8,9 @@ import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.View
-import android.view.animation.LinearInterpolator
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -46,7 +46,18 @@ class LogoView(ctx: Context) : View(ctx) {
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f }
     private var shader: Shader? = null
     private var t = 0f
-    private var anim: ValueAnimator? = null
+    private var startMs = 0L
+
+    // Driven by the wall clock, not a ValueAnimator, so the Developer options
+    // animator-duration scale cannot speed it up: one loop is always the same
+    // 4200 ms as the widget logo animation.
+    private val frame = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            t = ((SystemClock.uptimeMillis() - startMs) % 4200L) / 4200f
+            invalidate()
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
 
     private val unit get() = resources.displayMetrics.density * 1.3f
     private val pad get() = resources.displayMetrics.density * 6f
@@ -106,17 +117,12 @@ class LogoView(ctx: Context) : View(ctx) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        anim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 4200
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-            addUpdateListener { t = it.animatedValue as Float; invalidate() }
-            start()
-        }
+        startMs = SystemClock.uptimeMillis()
+        Choreographer.getInstance().postFrameCallback(frame)
     }
 
     override fun onDetachedFromWindow() {
-        anim?.cancel()
+        Choreographer.getInstance().removeFrameCallback(frame)
         super.onDetachedFromWindow()
     }
 
