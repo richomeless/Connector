@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -16,6 +17,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
+import android.text.Selection
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -183,6 +185,7 @@ class MainActivity : Activity() {
     private lateinit var minusBtn: TextView
     private lateinit var plusBtn: TextView
     private lateinit var numberField: EditText
+    private var numberHighlightColor: Int = Color.TRANSPARENT
     private lateinit var toggleBox: FrameLayout
     private lateinit var toggleLabel: TextView
     private lateinit var toggleBg: GradientDrawable
@@ -433,12 +436,14 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, -1, 1.3f)
         }
         numberField = EditText(this).apply {
+            numberHighlightColor = highlightColor
             setText(Bridge.getCount(this@MainActivity).toString())
             inputType = InputType.TYPE_CLASS_NUMBER
             imeOptions = EditorInfo.IME_ACTION_DONE
             setSingleLine()
             setSelectAllOnFocus(true)
             isCursorVisible = false
+            highlightColor = Color.TRANSPARENT
             setOnClickListener { selectAll() }
             gravity = Gravity.CENTER
             textSize = 20f
@@ -462,11 +467,28 @@ class MainActivity : Activity() {
                 } else false
             }
             setOnFocusChangeListener { _, has ->
-                // The caret only exists while editing; losing focus also drops the selection.
+                // The caret and the selection highlight only exist while editing.
+                // Collapsing the selection is not enough on its own: the highlight
+                // can stay painted, so remove the selection markers entirely and
+                // make the highlight transparent until the field is focused again.
                 isCursorVisible = has
-                if (!has) {
+                if (has) {
+                    highlightColor = numberHighlightColor
+                    invalidate()
+                } else {
+                    highlightColor = Color.TRANSPARENT
                     setText(Bridge.getCount(this@MainActivity).toString())
-                    setSelection(text.length)
+                    Selection.removeSelection(text)
+                    invalidate()
+                    // Anything Android re-applies while focus settles gets removed too,
+                    // unless the user has already tapped back into the field.
+                    post {
+                        if (!hasFocus()) {
+                            Selection.removeSelection(text)
+                            highlightColor = Color.TRANSPARENT
+                            invalidate()
+                        }
+                    }
                 }
             }
         }
@@ -511,13 +533,22 @@ class MainActivity : Activity() {
      */
     private fun dismissNumberEditing() {
         if (!::numberField.isInitialized) return
-        numberField.setSelection(numberField.text.length)
+        Selection.removeSelection(numberField.text)
+        numberField.highlightColor = Color.TRANSPARENT
         numberField.isCursorVisible = false
         if (numberField.hasFocus()) numberField.clearFocus()
         if (::scroll.isInitialized) scroll.requestFocus()
         getSystemService(InputMethodManager::class.java)
             .hideSoftInputFromWindow(numberField.windowToken, 0)
         window.insetsController?.hide(WindowInsets.Type.ime())
+        numberField.invalidate()
+        numberField.post {
+            if (!numberField.hasFocus()) {
+                Selection.removeSelection(numberField.text)
+                numberField.highlightColor = Color.TRANSPARENT
+                numberField.invalidate()
+            }
+        }
     }
 
     /** Tap anywhere outside the number field: end editing (see [dismissNumberEditing]). */
@@ -544,8 +575,16 @@ class MainActivity : Activity() {
         val n = (cur + step).coerceIn(1, 99)
         numberField.setText(n.toString())
         // +/- is "outside the number": never bring back the caret or a selection.
-        numberField.isCursorVisible = numberField.hasFocus()
-        numberField.setSelection(numberField.text.length)
+        if (numberField.hasFocus()) {
+            numberField.isCursorVisible = true
+            numberField.highlightColor = numberHighlightColor
+            numberField.setSelection(numberField.text.length)
+        } else {
+            numberField.isCursorVisible = false
+            numberField.highlightColor = Color.TRANSPARENT
+            Selection.removeSelection(numberField.text)
+        }
+        numberField.invalidate()
         Bridge.setCount(this, n)
         numberField.animate().cancel()
         numberField.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90).withEndAction {
