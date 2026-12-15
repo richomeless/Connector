@@ -34,6 +34,10 @@ object Bridge {
     val otherLabel: String get() = if (meId == 0) "Secure Folder (10)" else "Main (0)"
     val otherName: String get() = if (meId == 0) "Secure Folder" else "Main"
 
+    /** Receives every command / step as it runs, for the animated result view. */
+    @Volatile var onLine: ((String) -> Unit)? = null
+    private fun emit(s: String) { try { onLine?.invoke(s) } catch (_: Throwable) {} }
+
     private val trace = StringBuilder()
     private fun t(s: String) { trace.append("  ").append(s).append('\n') }
 
@@ -65,6 +69,8 @@ object Bridge {
     }
 
     private fun newProcess(cmd: Array<String>): Process {
+        val shown = "$ " + cmd.joinToString(" ")
+        emit(if (shown.length > 150) shown.take(150) + "\u2026" else shown)
         try {
             val m = Shizuku::class.java.getDeclaredMethod(
                 "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java
@@ -125,6 +131,7 @@ object Bridge {
     private fun sendToOther(name: String, mime: String, source: InputStream?): Result {
         val dst = other
         if (source == null) return Result(false, "Cannot open source: $name")
+        emit("# $name  ($mime)")
         val before = newestId(dst, ANY_WHERE) ?: 0L
 
         var rowId: Long? = null
@@ -213,6 +220,7 @@ object Bridge {
         val name = column(src, id, "_display_name") ?: "file_$id"
         val mime = column(src, id, "mime_type") ?: "application/octet-stream"
         t("pull from user $src id=$id name=$name mime=$mime")
+        emit("# $name  ($mime)")
 
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)

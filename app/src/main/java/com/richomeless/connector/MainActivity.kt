@@ -1,24 +1,71 @@
 package com.richomeless.connector
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.style.ForegroundColorSpan
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.ImageButton
-import android.widget.Toast
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.graphics.drawable.GradientDrawable.OVAL
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import rikka.shizuku.Shizuku
+
+/** Types queued lines into a TextView character by character, one batch per display frame. */
+class Typer(private val tv: TextView) : Choreographer.FrameCallback {
+    private val queue = java.util.ArrayDeque<String>()
+    private val shown = StringBuilder()
+    private var cur: String? = null
+    private var pos = 0
+    private var running = false
+
+    fun reset() {
+        queue.clear(); shown.setLength(0); cur = null; pos = 0; tv.text = ""
+    }
+
+    fun enqueue(line: String) {
+        queue.add(line)
+        if (!running) {
+            running = true
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        var backlog = 0
+        for (q in queue) backlog += q.length
+        cur?.let { backlog += it.length - pos }
+        var n = (2 + backlog / 30).coerceAtMost(48)
+        while (n > 0) {
+            if (cur == null) {
+                cur = queue.poll() ?: break
+                pos = 0
+            }
+            val c = cur!!
+            shown.append(c[pos]); pos++; n--
+            if (pos >= c.length) { shown.append('\n'); cur = null }
+        }
+        if (shown.length > 5000) shown.delete(0, shown.length - 4000)
+        val busy = cur != null || queue.isNotEmpty()
+        tv.text = if (busy) shown.toString() + "\u258C" else shown.toString().trimEnd()
+        if (busy) Choreographer.getInstance().postFrameCallback(this) else running = false
+    }
+}
 
 class MainActivity : Activity() {
 
@@ -35,10 +82,16 @@ class MainActivity : Activity() {
     private val onPrimary get() = getColor(if (night) android.R.color.system_accent1_900 else android.R.color.system_accent1_0)
     private val tonal get() = getColor(if (night) android.R.color.system_accent2_700 else android.R.color.system_accent2_200)
     private val onTonal get() = getColor(if (night) android.R.color.system_accent2_100 else android.R.color.system_accent2_900)
+    private val green get() = if (night) 0xFF4ADE80.toInt() else 0xFF1E8E3E.toInt()
+    private val red get() = if (night) 0xFFF2564B.toInt() else 0xFFC62828.toInt()
 
     private lateinit var statusText: TextView
     private lateinit var grantBtn: Button
     private lateinit var resultText: TextView
+    private lateinit var typer: Typer
+    private lateinit var scroll: ScrollView
+    private var barsHidden = false
+    private var busy = false
 
     private val permListener =
         Shizuku.OnRequestPermissionResultListener { _, _ -> runOnUiThread { refresh() } }
@@ -46,15 +99,33 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.decorView.setBackgroundColor(bg)
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        window.insetsController?.systemBarsBehavior =
+            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply {
+        scroll = ScrollView(this).apply {
             isFillViewport = true
             addView(root)
+            // Padding uses the insets as if the bars were visible, so hiding the status bar never shifts the layout.
             setOnApplyWindowInsetsListener { _, insets ->
-                val b = insets.getInsets(WindowInsets.Type.systemBars())
+                val b = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
                 root.setPadding(dp(20) + b.left, dp(28) + b.top, dp(20) + b.right, dp(24) + b.bottom)
                 insets
+            }
+            // Hide the status bar (clock, notification and network icons) while content scrolls under it.
+            setOnScrollChangeListener { _, _, y, _, _ ->
+                val wantHidden = y > dp(20)
+                if (wantHidden != barsHidden) {
+                    barsHidden = wantHidden
+                    val c = window.insetsController
+                    if (wantHidden) c?.hide(WindowInsets.Type.statusBars())
+                    else c?.show(WindowInsets.Type.statusBars())
+                }
             }
         }
 
@@ -82,11 +153,29 @@ class MainActivity : Activity() {
 
         // Actions
         root.addView(button("From ${Bridge.otherName}", primary, onPrimary) {
-            runAction("Pulling...") { Bridge.pull(it) }
+            runAction("From ${Bridge.otherName}") { Bridge.pull(it) }
         }.also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
         root.addView(button("To ${Bridge.otherName}", tonal, onTonal) {
-            runAction("Sending...") { Bridge.pushNewest(it) }
+            runAction("To ${Bridge.otherName}") { Bridge.pushNewest(it) }
         })
+
+        // Live result (typewriter)
+        val resCard = card().also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) }
+        resCard.addView(TextView(this).apply {
+            this.text = "Result"
+            textSize = 15f
+            setTextColor(cText)
+        })
+        resultText = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(cSub)
+            setPadding(0, dp(8), 0, 0)
+        }
+        resCard.addView(resultText)
+        root.addView(resCard)
+        typer = Typer(resultText)
+        resultText.text = Bridge.lastResult(this).ifEmpty { "Nothing yet" }
 
         // How it works
         val howCard = card().also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) }
@@ -96,32 +185,16 @@ class MainActivity : Activity() {
             setTextColor(cText)
         })
         howCard.addView(TextView(this).apply {
-            this.text = "To: share any file to Connector, or tap \"To\" to move the newest file in Download.\n\nFrom: tap \"From\" (or use the Quick Settings tile) to move the newest file from the other profile's Download."
+            this.text = "To: share any file to Connector, or tap \"To\" to move the newest file in Download.\n\nFrom: tap \"From\" (or use the widget / Quick Settings tile) to move the newest file from the other profile's Download."
             textSize = 14f
             setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
         })
         root.addView(howCard)
 
-        // Last result
-        val resCard = card().also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) }
-        resCard.addView(TextView(this).apply {
-            this.text = "Last result"
-            textSize = 15f
-            setTextColor(cText)
-        })
-        resultText = TextView(this).apply {
-            textSize = 14f
-            setTextColor(cSub)
-            setPadding(0, dp(8), 0, 0)
-            setTextIsSelectable(true)
-        }
-        resCard.addView(resultText)
-        root.addView(resCard)
-
-        // Bug button: copy logs
+        // Bug button (bottom-left): copy logs
         root.addView(LinearLayout(this).apply {
-            gravity = Gravity.END
+            gravity = Gravity.START
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
             addView(ImageButton(this@MainActivity).apply {
                 setImageResource(R.drawable.ic_bug)
@@ -129,7 +202,7 @@ class MainActivity : Activity() {
                 contentDescription = "Copy logs"
                 background = RippleDrawable(
                     ColorStateList.valueOf((cSub and 0x00FFFFFF) or 0x33000000), null,
-                    GradientDrawable().apply { shape = OVAL; setColor(0xFFFFFFFF.toInt()) }
+                    GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFFFFFFF.toInt()) }
                 )
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
                 setOnClickListener {
@@ -172,19 +245,33 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val ready = Bridge.ready()
-        statusText.text = if (ready) "\u25CF  Shizuku ready" else "\u25CF  Shizuku not running or not granted"
-        statusText.setTextColor(if (ready) cText else 0xFFB3261E.toInt())
+        val label = if (ready) "Shizuku ready" else "Shizuku not running or not granted"
+        val s = SpannableString("\u25CF  $label")
+        s.setSpan(ForegroundColorSpan(if (ready) green else red), 0, 1, 0)
+        statusText.text = s
         grantBtn.visibility = if (ready) View.GONE else View.VISIBLE
-        resultText.text = Bridge.lastResult(this).ifEmpty { "Nothing yet" }
     }
 
-    private fun runAction(label: String, action: (android.content.Context) -> Bridge.Result) {
-        if (!Bridge.ready()) { resultText.text = "Grant Shizuku access first"; return }
-        resultText.text = label
+    private fun runAction(label: String, action: (Context) -> Bridge.Result) {
+        if (busy) return
+        typer.reset()
+        if (!Bridge.ready()) {
+            typer.enqueue("! Grant Shizuku access first")
+            return
+        }
+        busy = true
+        typer.enqueue("# $label")
+        Bridge.onLine = { line -> runOnUiThread { typer.enqueue(line) } }
         val app = applicationContext
         Thread {
-            action(app)
-            runOnUiThread { resultText.text = Bridge.lastResult(app) }
+            val r = try { action(app) } catch (e: Throwable) {
+                Bridge.Result(false, e.message ?: "error")
+            }
+            runOnUiThread {
+                Bridge.onLine = null
+                typer.enqueue((if (r.ok) "\u2713 " else "\u2717 ") + r.message)
+                busy = false
+            }
         }.start()
     }
 }
