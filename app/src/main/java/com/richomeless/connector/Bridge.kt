@@ -1,15 +1,24 @@
 package com.richomeless.connector
 
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import rikka.shizuku.Shizuku
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Which folder is transferred. */
 enum class Folder(val label: String, val srcWhere: String, val dstRel: String) {
@@ -74,6 +83,61 @@ object Bridge {
         Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     } catch (_: Throwable) {
         false
+    }
+
+    // ---------------------------------------------------------- daemon service
+
+    // Bump when ConnectorUserService code changes, so a warm daemon from an
+    // older build is replaced instead of reused.
+    private const val SERVICE_VERSION = 1
+
+    @Volatile private var service: IConnectorService? = null
+    @Volatile private var serviceConnection: ServiceConnection? = null
+    private val serviceLock = Any()
+
+    private val serviceCallback = object : IConnectorCallback.Stub() {
+        override fun onLine(line: String) { emit(line); t(line) }
+    }
+
+    private val otherId: Int get() = other.toInt()
+
+    /**
+     * The warm daemon user service, binding (and starting) it on first use.
+     * Null when Shizuku is not ready or binding fails; callers then use the
+     * shell-command path, which stays as the fallback for everything.
+     */
+    private fun obtainService(ctx: Context): IConnectorService? {
+        service?.let { if (it.asBinder().isBinderAlive) return it }
+        if (!ready()) return null
+        synchronized(serviceLock) {
+            service?.let { if (it.asBinder().isBinderAlive) return it }
+            val latch = CountDownLatch(1)
+            val conn = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                    service = IConnectorService.Stub.asInterface(binder)
+                    latch.countDown()
+                }
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    service = null
+                    latch.countDown()
+                }
+            }
+            val args = Shizuku.UserServiceArgs(
+                ComponentName(ctx.packageName, ConnectorUserService::class.java.name)
+            ).daemon(true)
+                .processNameSuffix("connector")
+                .tag("connector")
+                .version(SERVICE_VERSION)
+                .debuggable(false)
+            return try {
+                serviceConnection = conn
+                Shizuku.bindUserService(args, conn)
+                latch.await(6, TimeUnit.SECONDS)
+                service?.takeIf { it.asBinder().isBinderAlive }
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 
     fun lastResult(ctx: Context): String = prefs(ctx).getString("last", "") ?: ""
@@ -294,13 +358,52 @@ object Bridge {
     /** Share intent: a content Uri from the sharing app -> other profile. */
     fun push(ctx: Context, uri: Uri): Result {
         folder = currentFolder(ctx)
-        val beforeFuture = startBeforeQuery()
         return rec(ctx, try {
             val (name, mime) = describe(ctx, uri)
-            sendToOther(ctx, name, mime, ctx.contentResolver.openInputStream(uri), beforeFuture)
+            pushViaService(ctx, uri, name, mime) ?: run {
+                val beforeFuture = startBeforeQuery()
+                sendToOther(ctx, name, mime, ctx.contentResolver.openInputStream(uri), beforeFuture)
+            }
         } catch (e: Throwable) {
             Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
         })
+    }
+
+    /** Daemon path for share; null means "unavailable, use shell commands". */
+    private fun pushViaService(ctx: Context, uri: Uri, name: String, mime: String): Result? {
+        val svc = obtainService(ctx) ?: return null
+        val input = ctx.contentResolver.openInputStream(uri) ?: return null
+        emit("# daemon service")
+        val pipe = ParcelFileDescriptor.createPipe()
+        val writer = Thread {
+            try {
+                input.use { i -> FileOutputStream(pipe[1].fileDescriptor).use { o -> i.copyTo(o) } }
+            } catch (_: Throwable) {
+            } finally {
+                try { pipe[1].close() } catch (_: Throwable) {}
+            }
+        }.also { it.start() }
+        val bundle = try {
+            svc.sendStream(
+                otherId, name, mime, Folder.DOWNLOAD.dstRel, Folder.SCREENSHOTS.dstRel,
+                folder == Folder.SCREENSHOTS, pipe[0], serviceCallback
+            )
+        } catch (e: Throwable) {
+            try { pipe[0].close() } catch (_: Throwable) {}
+            writer.join(1000)
+            return Result(false, "Daemon error: ${e.javaClass.simpleName}: ${e.message}")
+        }
+        try { pipe[0].close() } catch (_: Throwable) {}
+        writer.join(1000)
+        return when (bundle.getInt("code")) {
+            2 -> null   // nothing was created; shell path can retry safely
+            0 -> {
+                val toShots = folder == Folder.SCREENSHOTS && mime.startsWith("image/")
+                val rel = if (toShots) Folder.SCREENSHOTS.dstRel else Folder.DOWNLOAD.dstRel
+                Result(true, "$name -> $otherLabel $rel", listOf(name))
+            }
+            else -> Result(false, bundle.getString("message") ?: "Daemon error")
+        }
     }
 
     /** Newest N files of THIS profile's selected folder -> other profile (moved). */
@@ -313,6 +416,27 @@ object Bridge {
     }
 
     private fun doPushMany(ctx: Context, n: Int): Result {
+        obtainService(ctx)?.let { svc ->
+            emit("# daemon service")
+            val bundle = try {
+                svc.moveNewest(
+                    meId, otherId, pullWhere(), Folder.DOWNLOAD.dstRel,
+                    Folder.SCREENSHOTS.dstRel, folder == Folder.SCREENSHOTS, n, serviceCallback
+                )
+            } catch (e: Throwable) {
+                return Result(false, "Daemon error: ${e.javaClass.simpleName}: ${e.message}")
+            }
+            when (bundle.getInt("code")) {
+                2 -> Unit   // unavailable before any change: shell path below
+                3 -> return Result(false, "No files in this profile's ${folder.label}")
+                else -> return summary(
+                    bundle.getStringArrayList("names") ?: arrayListOf(),
+                    bundle.getInt("total", n),
+                    bundle.getString("message") ?: "",
+                    "-> $otherLabel ${folder.label}"
+                )
+            }
+        }
         val beforeFuture = startBeforeQuery()   // overlaps the source query below
         val rows = newestRows(me, pullWhere(), n)
         if (rows.isEmpty()) return Result(false, "No files in this profile's ${folder.label}")
@@ -351,18 +475,37 @@ object Bridge {
     }
 
     private fun doPullMany(ctx: Context, n: Int): Result {
-        val rows = newestRows(other, pullWhere(), n)
+        var svc = obtainService(ctx)
+        val rows = if (svc != null) {
+            val bundle = try {
+                svc.newestRows(otherId, pullWhere(), n)
+            } catch (_: Throwable) {
+                null
+            }
+            if (bundle == null || bundle.getInt("code") == 2) {
+                svc = null                          // shell fallback for everything
+                newestRows(other, pullWhere(), n)
+            } else {
+                emit("# daemon service")
+                val ids = bundle.getLongArray("ids") ?: longArrayOf()
+                val names = bundle.getStringArray("names") ?: arrayOf()
+                val mimes = bundle.getStringArray("mimes") ?: arrayOf()
+                ids.indices.map { i -> Row(ids[i], names.getOrNull(i), mimes.getOrNull(i)) }
+            }
+        } else {
+            newestRows(other, pullWhere(), n)
+        }
         if (rows.isEmpty()) return Result(false, "No files in $otherLabel ${folder.label}")
         val done = ArrayList<String>()
         var firstError = ""
         for (row in rows.reversed()) {
-            val r = pullOne(ctx, row)
+            val r = pullOne(ctx, row, svc)
             if (r.ok) done.addAll(r.names) else if (firstError.isEmpty()) firstError = r.message
         }
         return summary(done, rows.size, firstError, "<- $otherLabel ${folder.label}")
     }
 
-    private fun pullOne(ctx: Context, row: Row): Result {
+    private fun pullOne(ctx: Context, row: Row, svc: IConnectorService? = null): Result {
         val src = other
         val id = row.id
         val name = row.name ?: column(src, id, "_display_name") ?: "file_$id"
@@ -381,27 +524,52 @@ object Bridge {
             put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
+        // Daemon path: open the source through the service before creating
+        // anything locally, so a failure here leaves no partial file.
+        val svcPfd = if (svc != null) {
+            try { svc.openRead(otherId, id) } catch (_: Throwable) { null }
+                ?: return Result(false, "Read failed: $name")
+        } else null
+
         val dst = ctx.contentResolver.insert(collection, values)
-            ?: return Result(false, "Cannot create file in $rel")
+            ?: run {
+                try { svcPfd?.close() } catch (_: Throwable) {}
+                return Result(false, "Cannot create file in $rel")
+            }
         emit("$ write /storage/emulated/$me/$rel/$name")
 
-        val p = newProcess(arrayOf("content", "read", "--user", src, "--uri", "$FILES/$id"))
-        val te = Thread { try { p.errorStream.readBytes() } catch (_: Throwable) {} }.also { it.start() }
         var ok = false
-        try {
-            ctx.contentResolver.openOutputStream(dst)?.use { outs -> p.inputStream.copyTo(outs) }
-            ok = p.waitFor() == 0
-        } catch (_: Throwable) {
-            p.destroy()
+        if (svcPfd != null) {
+            try {
+                ctx.contentResolver.openOutputStream(dst)?.use { outs ->
+                    FileInputStream(svcPfd.fileDescriptor).use { it.copyTo(outs) }
+                }
+                ok = true
+            } catch (_: Throwable) {
+            } finally {
+                try { svcPfd.close() } catch (_: Throwable) {}
+            }
+        } else {
+            val p = newProcess(arrayOf("content", "read", "--user", src, "--uri", "$FILES/$id"))
+            val te = Thread { try { p.errorStream.readBytes() } catch (_: Throwable) {} }.also { it.start() }
+            try {
+                ctx.contentResolver.openOutputStream(dst)?.use { outs -> p.inputStream.copyTo(outs) }
+                ok = p.waitFor() == 0
+            } catch (_: Throwable) {
+                p.destroy()
+            }
+            te.join()
         }
-        te.join()
         if (!ok) {
             ctx.contentResolver.delete(dst, null, null)
             return Result(false, "Read failed: $name")
         }
         val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
         ctx.contentResolver.update(dst, done, null, null)
-        content("delete", "--user", src, "--uri", "$FILES/$id")
+        val deleted = if (svc != null) {
+            try { svc.deleteRow(otherId, id) } catch (_: Throwable) { false }
+        } else false
+        if (!deleted) content("delete", "--user", src, "--uri", "$FILES/$id")
         return Result(true, "$name <- $otherLabel $rel", listOf(name))
     }
 }

@@ -10,6 +10,8 @@ android {
     namespace = "com.richomeless.connector"
     compileSdk = 35
 
+    buildFeatures { aidl = true }
+
     defaultConfig {
         applicationId = "com.richomeless.connector"
         minSdk = 31
