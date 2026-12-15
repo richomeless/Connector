@@ -187,7 +187,7 @@ class MainActivity : Activity() {
     private lateinit var toggleLabel: TextView
     private lateinit var toggleBg: GradientDrawable
     private var weightAnim: ValueAnimator? = null
-    private val sideW = 1f
+    private val sideW = 1.1f
     private val midW = 1.3f
 
     private val permListener =
@@ -205,6 +205,8 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll = ScrollView(this).apply {
             isFillViewport = true
+            isFocusable = true
+            isFocusableInTouchMode = true
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(root)
@@ -408,16 +410,19 @@ class MainActivity : Activity() {
             // press: this button grows toward the number cell and squeezes it; release: spring back
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN ->
-                        animWeights(mapOf(v to 1.7f, numberField to 0.85f), 150, DecelerateInterpolator())
+                    MotionEvent.ACTION_DOWN -> {
+                        Haptics.tick(this@MainActivity)
+                        startHold(step)
+                        animWeights(mapOf(v to 1.85f, numberField to 0.85f), 150, DecelerateInterpolator())
+                    }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        stopHold()
                         animWeights(mapOf(v to sideW, numberField to midW), 420, OvershootInterpolator(3f))
-                        if (e.actionMasked == MotionEvent.ACTION_UP) Haptics.tick(this@MainActivity)
                     }
                 }
                 false
             }
-            setOnClickListener { stepCount(step) }
+            setOnClickListener { if (holdFired) holdFired = false else stepCount(step) }
         }
 
     private fun counterGroup(): LinearLayout {
@@ -432,6 +437,8 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_NUMBER
             imeOptions = EditorInfo.IME_ACTION_DONE
             setSingleLine()
+            setSelectAllOnFocus(true)
+            setOnClickListener { selectAll() }
             gravity = Gravity.CENTER
             textSize = 20f
             setTextColor(onPrimary)
@@ -464,6 +471,47 @@ class MainActivity : Activity() {
         group.addView(numberField)
         group.addView(plusBtn)
         return group
+    }
+
+    // hold a +/- button for 1s: slow repeat that keeps accelerating, a tick on every step
+    private val holdHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var holdFired = false
+    private var holdDelay = 350L
+    private var holdRunnable: Runnable? = null
+
+    private fun startHold(step: Int) {
+        holdFired = false
+        holdDelay = 350L
+        val r = object : Runnable {
+            override fun run() {
+                holdFired = true
+                stepCount(step)
+                Haptics.tick(this@MainActivity)
+                holdDelay = (holdDelay * 0.82f).toLong().coerceAtLeast(45L)
+                holdHandler.postDelayed(this, holdDelay)
+            }
+        }
+        holdRunnable = r
+        holdHandler.postDelayed(r, 1000L)
+    }
+
+    private fun stopHold() {
+        holdRunnable?.let { holdHandler.removeCallbacks(it) }
+        holdRunnable = null
+    }
+
+    /** Tap anywhere outside the number field: drop focus, hide the keyboard and the caret. */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && ::numberField.isInitialized && numberField.hasFocus()) {
+            val r = android.graphics.Rect()
+            numberField.getGlobalVisibleRect(r)
+            if (!r.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                numberField.clearFocus()
+                scroll.requestFocus()
+                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(numberField.windowToken, 0)
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun stepCount(step: Int) {
@@ -502,8 +550,11 @@ class MainActivity : Activity() {
             // squeeze inward while pressed, spring back with overshoot on release
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.86f).scaleY(0.86f)
-                        .setDuration(120).setInterpolator(DecelerateInterpolator()).start()
+                    MotionEvent.ACTION_DOWN -> {
+                        Haptics.blip(this@MainActivity)
+                        v.animate().scaleX(0.86f).scaleY(0.86f)
+                            .setDuration(120).setInterpolator(DecelerateInterpolator()).start()
+                    }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
                         .setDuration(450).setInterpolator(OvershootInterpolator(4f)).start()
                 }
@@ -518,7 +569,6 @@ class MainActivity : Activity() {
         val cur = Bridge.currentFolder(this)
         val next = if (cur == Folder.DOWNLOAD) Folder.SCREENSHOTS else Folder.DOWNLOAD
         Bridge.selectFolder(this, next)
-        Haptics.blip(this)
 
         ValueAnimator.ofObject(ArgbEvaluator(), fillFor(cur), fillFor(next)).apply {
             duration = 280
