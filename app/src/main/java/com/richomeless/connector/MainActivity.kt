@@ -10,6 +10,11 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.widget.Button
+import android.widget.ImageButton
+import android.widget.Toast
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.drawable.GradientDrawable.OVAL
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -76,10 +81,10 @@ class MainActivity : Activity() {
         root.addView(statusCard)
 
         // Actions
-        root.addView(button("Pull newest from ${Bridge.otherLabel}", primary, onPrimary) {
+        root.addView(button("From ${Bridge.otherName}", primary, onPrimary) {
             runAction("Pulling...") { Bridge.pull(it) }
         }.also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
-        root.addView(button("Send newest to ${Bridge.otherLabel}", tonal, onTonal) {
+        root.addView(button("To ${Bridge.otherName}", tonal, onTonal) {
             runAction("Sending...") { Bridge.pushNewest(it) }
         })
 
@@ -91,7 +96,7 @@ class MainActivity : Activity() {
             setTextColor(cText)
         })
         howCard.addView(TextView(this).apply {
-            this.text = "Send: share any file to Connector, or tap \"Send newest\".\n\nReceive: tap \"Pull newest\" or use the Quick Settings tile. Install Connector in both profiles to use it from either side."
+            this.text = "To: share any file to Connector, or tap \"To\" to move the newest file in Download.\n\nFrom: tap \"From\" (or use the Quick Settings tile) to move the newest file from the other profile's Download."
             textSize = 14f
             setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
@@ -113,6 +118,27 @@ class MainActivity : Activity() {
         }
         resCard.addView(resultText)
         root.addView(resCard)
+
+        // Bug button: copy logs
+        root.addView(LinearLayout(this).apply {
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+            addView(ImageButton(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_bug)
+                setColorFilter(cSub)
+                contentDescription = "Copy logs"
+                background = RippleDrawable(
+                    ColorStateList.valueOf((cSub and 0x00FFFFFF) or 0x33000000), null,
+                    GradientDrawable().apply { shape = OVAL; setColor(0xFFFFFFFF.toInt()) }
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+                setOnClickListener {
+                    val cm = getSystemService(ClipboardManager::class.java)
+                    cm.setPrimaryClip(ClipData.newPlainText("Connector log", Bridge.fullLog(this@MainActivity)))
+                    Toast.makeText(this@MainActivity, "Logs copied", Toast.LENGTH_SHORT).show()
+                }
+            })
+        })
 
         setContentView(scroll)
         try { Shizuku.addRequestPermissionResultListener(permListener) } catch (_: Throwable) {}

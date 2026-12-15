@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Environment
-import android.os.Process
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -27,12 +26,16 @@ object Bridge {
     private class Out(val out: String, val err: String)
 
     /** User id this copy of the app is running in (0 = main, 10 = Secure Folder). */
-    private val meId: Int get() = Process.myUid() / 100000
+    private val meId: Int get() = android.os.Process.myUid() / 100000
     private val me: String get() = meId.toString()
     private val other: String get() = if (meId == 0) "10" else "0"
 
     val meLabel: String get() = if (meId == 0) "Main (0)" else "Secure Folder ($meId)"
     val otherLabel: String get() = if (meId == 0) "Secure Folder (10)" else "Main (0)"
+    val otherName: String get() = if (meId == 0) "Secure Folder" else "Main"
+
+    private val trace = StringBuilder()
+    private fun t(s: String) { trace.append("  ").append(s).append('\n') }
 
     fun ready(): Boolean = try {
         Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
@@ -44,9 +47,21 @@ object Bridge {
         ctx.getSharedPreferences("log", Context.MODE_PRIVATE).getString("last", "") ?: ""
 
     private fun rec(ctx: Context, r: Result): Result {
-        ctx.getSharedPreferences("log", Context.MODE_PRIVATE).edit()
-            .putString("last", (if (r.ok) "OK: " else "ERROR: ") + r.message).apply()
+        val sp = ctx.getSharedPreferences("log", Context.MODE_PRIVATE)
+        val line = (if (r.ok) "OK: " else "ERROR: ") + r.message
+        val stamp = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val entry = "[$stamp] $line\n$trace"
+        trace.setLength(0)
+        val hist = (entry + "\n" + (sp.getString("history", "") ?: "")).take(12000)
+        sp.edit().putString("last", line).putString("history", hist).apply()
         return r
+    }
+
+    fun fullLog(ctx: Context): String {
+        val ver = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Throwable) { "?" }
+        val hist = ctx.getSharedPreferences("log", Context.MODE_PRIVATE).getString("history", "") ?: ""
+        return "Connector $ver | profile $meId | Android SDK ${android.os.Build.VERSION.SDK_INT} | " +
+            "${android.os.Build.MODEL} | Shizuku ready=${ready()}\n\n" + hist.ifEmpty { "(no log yet)" }
     }
 
     private fun newProcess(cmd: Array<String>): Process {
@@ -127,6 +142,7 @@ object Bridge {
                 "--bind", "mime_type:s:$m"
             )
             val id = newestId(dst, ANY_WHERE)
+            t("insert $collection mime=$m -> id=$id (before=$before) err=${short(o.err)} out=${short(o.out)}")
             if (id != null && id > before) { rowId = id; rowUri = collection; break }
             errors.append(short(o.err + " " + o.out)).append(" // ")
         }
@@ -150,6 +166,7 @@ object Bridge {
         te.join(); to.join()
 
         val size = column(dst, rowId, "_size")?.toLongOrNull() ?: -1L
+        t("write $rowUri/$rowId exit=$code sent=$bytes stored=$size copyErr=$copyError err=${short(err)}")
         if (copyError.isNotEmpty() || code != 0 || bytes == 0L || (size >= 0 && size != bytes)) {
             content("delete", "--user", dst, "--uri", "$FILES/$rowId")
             return Result(
@@ -195,6 +212,7 @@ object Bridge {
         val id = newestId(src, PULL_WHERE) ?: return Result(false, "No files in $otherLabel Download")
         val name = column(src, id, "_display_name") ?: "file_$id"
         val mime = column(src, id, "mime_type") ?: "application/octet-stream"
+        t("pull from user $src id=$id name=$name mime=$mime")
 
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
