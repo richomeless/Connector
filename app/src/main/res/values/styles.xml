@@ -1,0 +1,4 @@
+<resources>
+    <style name="Theme.Connector" parent="android:Theme.DeviceDefault.DayNight" />
+    <style name="Theme.Share" parent="android:Theme.Translucent.NoTitleBar" />
+</resources>
