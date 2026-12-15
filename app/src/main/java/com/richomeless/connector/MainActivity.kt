@@ -31,7 +31,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
@@ -180,7 +179,7 @@ class MainActivity : Activity() {
     private lateinit var resultText: TextView
     private lateinit var typer: Typer
     private lateinit var scroll: ScrollView
-    private var barsHidden = false
+    private var statusMode = 0
     private var busy = false
 
     // counter (minus / number / plus) and folder toggle
@@ -204,8 +203,6 @@ class MainActivity : Activity() {
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
-        window.insetsController?.systemBarsBehavior =
-            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll = ScrollView(this).apply {
@@ -223,16 +220,10 @@ class MainActivity : Activity() {
                 root.setPadding(dp(20) + b.left, dp(28) + b.top, dp(20) + b.right, dp(24) + b.bottom)
                 insets
             }
-            // Hide the status bar (clock, notification and network icons) while content scrolls under it.
-            setOnScrollChangeListener { _, _, y, _, _ ->
-                val wantHidden = y > dp(20)
-                if (wantHidden != barsHidden) {
-                    barsHidden = wantHidden
-                    val c = window.insetsController
-                    if (wantHidden) c?.hide(WindowInsets.Type.statusBars())
-                    else c?.show(WindowInsets.Type.statusBars())
-                }
-            }
+            // Content scrolls under the status bar: hide only the part it
+            // collides with. The logo (left) reaches the bar first, then
+            // full-width cards reach the right side too.
+            setOnScrollChangeListener { _, _, y, _, _ -> applyStatusMode(y) }
         }
 
         root.addView(LogoView(this).apply {
@@ -351,7 +342,32 @@ class MainActivity : Activity() {
         try { Shizuku.addRequestPermissionResultListener(permListener) } catch (_: Throwable) {}
     }
 
-    override fun onResume() { super.onResume(); refresh() }
+    override fun onResume() {
+        super.onResume()
+        refresh()
+        if (::scroll.isInitialized) applyStatusMode(scroll.scrollY)
+    }
+
+    override fun onPause() {
+        // The disable flags are system-wide; never leave them set.
+        if (statusMode != 0) {
+            statusMode = 0
+            Bridge.setStatusBarMode(0)
+        }
+        super.onPause()
+    }
+
+    private fun applyStatusMode(scrollY: Int) {
+        val mode = when {
+            scrollY > dp(110) -> 2   // cards under the right side too
+            scrollY > dp(24) -> 1    // logo under clock + notifications
+            else -> 0
+        }
+        if (mode != statusMode) {
+            statusMode = mode
+            Bridge.setStatusBarMode(mode)
+        }
+    }
 
     override fun onDestroy() {
         try { Shizuku.removeRequestPermissionResultListener(permListener) } catch (_: Throwable) {}

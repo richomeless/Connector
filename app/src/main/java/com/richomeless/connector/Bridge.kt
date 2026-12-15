@@ -162,9 +162,11 @@ object Bridge {
             hist.ifEmpty { "(no log yet)" }
     }
 
-    private fun newProcess(cmd: Array<String>): Process {
-        val shown = "$ " + cmd.joinToString(" ")
-        emit(if (shown.length > 150) shown.take(150) + "\u2026" else shown)
+    private fun newProcess(cmd: Array<String>, quiet: Boolean = false): Process {
+        if (!quiet) {
+            val shown = "$ " + cmd.joinToString(" ")
+            emit(if (shown.length > 150) shown.take(150) + "\u2026" else shown)
+        }
         try {
             val m = Shizuku::class.java.getDeclaredMethod(
                 "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java
@@ -174,6 +176,33 @@ object Bridge {
         } catch (e: InvocationTargetException) {
             throw e.targetException ?: e
         }
+    }
+
+    /**
+     * Hide parts of the status bar while content scrolls under it:
+     * 0 = show everything, 1 = hide clock + notification icons (left),
+     * 2 = also hide system icons (right: battery, Wi-Fi, data).
+     * The flags are system-wide until cleared, so callers must restore
+     * mode 0 when leaving. Runs on its own thread; failure is silent
+     * (the bar simply stays visible).
+     */
+    fun setStatusBarMode(mode: Int) {
+        if (!ready()) return
+        val flags = when (mode) {
+            1 -> arrayOf("clock", "notification-icons")
+            2 -> arrayOf("clock", "notification-icons", "system-icons")
+            else -> arrayOf("none")
+        }
+        Thread {
+            try {
+                val p = newProcess(
+                    arrayOf("cmd", "statusbar", "send-disable-flag", *flags), quiet = true
+                )
+                p.inputStream.readBytes()
+                p.waitFor()
+            } catch (_: Throwable) {
+            }
+        }.start()
     }
 
     private fun content(vararg args: String): Out {
