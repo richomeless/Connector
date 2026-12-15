@@ -117,7 +117,9 @@ class LogoView(ctx: Context) : View(ctx) {
         val u = unit
         setMeasuredDimension(
             ((wordWidth + 12f) * u + 2 * pad).toInt(),
-            (20f * u + 2 * pad).toInt()
+            // Letters are 20 units tall, but the dot's ring reaches
+            // 18.5 + ~8 = 26.5 units down; 23 + pad keeps it unclipped.
+            (23f * u + 2 * pad).toInt()
         )
     }
 
