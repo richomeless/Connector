@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -12,18 +11,39 @@ import rikka.shizuku.Shizuku
 import java.io.InputStream
 import java.lang.reflect.InvocationTargetException
 
+/** Which folder is transferred. */
+enum class Folder(val label: String, val srcWhere: String, val dstRel: String) {
+    DOWNLOAD("Download", "relative_path='Download/'", "Download/"),
+    SCREENSHOTS(
+        "Screenshots",
+        "(relative_path='Pictures/Screenshots/' OR relative_path='DCIM/Screenshots/')",
+        "Pictures/Screenshots/"
+    )
+}
+
 /**
- * Moves files between the Download folders of profile 0 (main) and profile 10 (Secure Folder).
- * The app can be installed in both profiles: it always talks to the OTHER profile.
+ * Moves files between profile 0 (main) and profile 10 (Secure Folder) through Shizuku.
+ * Each copy of the app always talks to the OTHER profile.
  */
 object Bridge {
     private const val FILES = "content://media/external/file"
     private const val DOWNLOADS = "content://media/external/downloads"
-    private const val PULL_WHERE = "relative_path='Download/' AND is_pending=0 AND is_trashed=0"
-    private const val ANY_WHERE = "relative_path='Download/'"
+    private const val IMAGES = "content://media/external/images/media"
 
     class Result(val ok: Boolean, val message: String, val name: String = "")
     private class Out(val out: String, val err: String)
+
+    @Volatile private var folder = Folder.DOWNLOAD
+
+    fun currentFolder(ctx: Context): Folder = try {
+        Folder.valueOf(ctx.getSharedPreferences("log", Context.MODE_PRIVATE).getString("folder", "DOWNLOAD")!!)
+    } catch (_: Throwable) { Folder.DOWNLOAD }
+
+    fun selectFolder(ctx: Context, f: Folder) {
+        ctx.getSharedPreferences("log", Context.MODE_PRIVATE).edit().putString("folder", f.name).apply()
+    }
+
+    private fun pullWhere() = "${folder.srcWhere} AND is_pending=0 AND is_trashed=0"
 
     /** User id this copy of the app is running in (0 = main, 10 = Secure Folder). */
     private val meId: Int get() = android.os.Process.myUid() / 100000
@@ -66,7 +86,7 @@ object Bridge {
     fun fullLog(ctx: Context): String {
         val ver = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Throwable) { "?" }
         val hist = ctx.getSharedPreferences("log", Context.MODE_PRIVATE).getString("history", "") ?: ""
-        return "Connector $ver | profile $meId | Android SDK ${android.os.Build.VERSION.SDK_INT} | " +
+        return "Connector $ver | profile $meId | folder ${currentFolder(ctx).label} | Android SDK ${android.os.Build.VERSION.SDK_INT} | " +
             "${android.os.Build.MODEL} | Shizuku ready=${ready()}\n\n" + hist.ifEmpty { "(no log yet)" }
     }
 
@@ -87,12 +107,12 @@ object Bridge {
     private fun content(vararg args: String): Out {
         val p = newProcess(arrayOf("content", *args))
         var err = ""
-        val t = Thread {
+        val th = Thread {
             err = try { p.errorStream.readBytes().toString(Charsets.UTF_8) } catch (_: Throwable) { "" }
         }.also { it.start() }
         val out = p.inputStream.readBytes().toString(Charsets.UTF_8)
         p.waitFor()
-        t.join()
+        th.join()
         return Out(out, err)
     }
 
@@ -129,17 +149,22 @@ object Bridge {
         return n to mime
     }
 
-    /** Create a row in the OTHER profile's Download and stream [source] into it. */
+    /** Create a row in the OTHER profile (selected folder) and stream [source] into it. */
     private fun sendToOther(name: String, mime: String, source: InputStream?): Result {
         val dst = other
         if (source == null) return Result(false, "Cannot open source: $name")
         emit("# $name  ($mime)")
-        val before = newestId(dst, ANY_WHERE) ?: 0L
+
+        // Screenshots only for images; anything else goes to Download.
+        val toShots = folder == Folder.SCREENSHOTS && mime.startsWith("image/")
+        val rel = if (toShots) Folder.SCREENSHOTS.dstRel else Folder.DOWNLOAD.dstRel
+        val anyWhere = "relative_path='$rel'"
+        val before = newestId(dst, anyWhere) ?: 0L
 
         var rowId: Long? = null
         var rowUri = ""
         val errors = StringBuilder()
-        val attempts = listOf(
+        val attempts = if (toShots) listOf(IMAGES to mime, FILES to mime) else listOf(
             DOWNLOADS to mime, DOWNLOADS to "application/octet-stream",
             FILES to mime, FILES to "application/octet-stream"
         )
@@ -147,10 +172,10 @@ object Bridge {
             val o = content(
                 "insert", "--user", dst, "--uri", collection,
                 "--bind", "_display_name:s:$name",
-                "--bind", "relative_path:s:Download/",
+                "--bind", "relative_path:s:$rel",
                 "--bind", "mime_type:s:$m"
             )
-            val id = newestId(dst, ANY_WHERE)
+            val id = newestId(dst, anyWhere)
             t("insert $collection mime=$m -> id=$id (before=$before) err=${short(o.err)} out=${short(o.out)}")
             if (id != null && id > before) { rowId = id; rowUri = collection; break }
             errors.append(short(o.err + " " + o.out)).append(" // ")
@@ -183,24 +208,30 @@ object Bridge {
                 "Write failed for $name (exit=$code, sent=$bytes, stored=$size) $copyError ${short(err)}"
             )
         }
-        return Result(true, "$name -> $otherLabel Download ($bytes bytes)", name)
+        return Result(true, "$name -> $otherLabel $rel ($bytes bytes)", name)
     }
 
-    /** Share intent: a content Uri from the sharing app -> other profile's Download. */
-    fun push(ctx: Context, uri: Uri): Result = rec(ctx, try {
-        val (name, mime) = describe(ctx, uri)
-        sendToOther(name, mime, ctx.contentResolver.openInputStream(uri))
-    } catch (e: Throwable) {
-        Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
-    })
+    /** Share intent: a content Uri from the sharing app -> other profile. */
+    fun push(ctx: Context, uri: Uri): Result {
+        folder = currentFolder(ctx)
+        return rec(ctx, try {
+            val (name, mime) = describe(ctx, uri)
+            sendToOther(name, mime, ctx.contentResolver.openInputStream(uri))
+        } catch (e: Throwable) {
+            Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
+        })
+    }
 
-    /** Button: newest file in THIS profile's Download -> other profile's Download (moved). */
-    fun pushNewest(ctx: Context): Result = rec(ctx, try { doPushNewest() } catch (e: Throwable) {
-        Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
-    })
+    /** Button: newest file in THIS profile's selected folder -> other profile (moved). */
+    fun pushNewest(ctx: Context): Result {
+        folder = currentFolder(ctx)
+        return rec(ctx, try { doPushNewest() } catch (e: Throwable) {
+            Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
+        })
+    }
 
     private fun doPushNewest(): Result {
-        val id = newestId(me, PULL_WHERE) ?: return Result(false, "No files in this profile's Download")
+        val id = newestId(me, pullWhere()) ?: return Result(false, "No files in this profile's ${folder.label}")
         val name = column(me, id, "_display_name") ?: "file_$id"
         val mime = column(me, id, "mime_type") ?: "application/octet-stream"
         val sp = newProcess(arrayOf("content", "read", "--user", me, "--uri", "$FILES/$id"))
@@ -211,27 +242,36 @@ object Bridge {
         return r
     }
 
-    /** Newest file in the OTHER profile's Download -> this profile's Download (moved). */
-    fun pull(ctx: Context): Result = rec(ctx, try { doPull(ctx) } catch (e: Throwable) {
-        Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
-    })
+    /** Newest file in the OTHER profile's selected folder -> this profile (moved). */
+    fun pull(ctx: Context): Result {
+        folder = currentFolder(ctx)
+        return rec(ctx, try { doPull(ctx) } catch (e: Throwable) {
+            Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
+        })
+    }
 
     private fun doPull(ctx: Context): Result {
         val src = other
-        val id = newestId(src, PULL_WHERE) ?: return Result(false, "No files in $otherLabel Download")
+        val id = newestId(src, pullWhere()) ?: return Result(false, "No files in $otherLabel ${folder.label}")
         val name = column(src, id, "_display_name") ?: "file_$id"
         val mime = column(src, id, "mime_type") ?: "application/octet-stream"
         t("pull from user $src id=$id name=$name mime=$mime")
         emit("# $name  ($mime)")
 
+        val toShots = folder == Folder.SCREENSHOTS && mime.startsWith("image/")
+        val collection = if (toShots) MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                         else MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val rel = if (toShots) "Pictures/Screenshots" else "Download"
+
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, mime)
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-            put(MediaStore.Downloads.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val dst = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: return Result(false, "Cannot create file in Download")
+        val dst = ctx.contentResolver.insert(collection, values)
+            ?: return Result(false, "Cannot create file in $rel")
+        emit("$ write /storage/emulated/$me/$rel/$name")
 
         val p = newProcess(arrayOf("content", "read", "--user", src, "--uri", "$FILES/$id"))
         val te = Thread { try { p.errorStream.readBytes() } catch (_: Throwable) {} }.also { it.start() }
@@ -247,9 +287,9 @@ object Bridge {
             ctx.contentResolver.delete(dst, null, null)
             return Result(false, "Read failed: $name")
         }
-        val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
         ctx.contentResolver.update(dst, done, null, null)
         content("delete", "--user", src, "--uri", "$FILES/$id")
-        return Result(true, "$name <- $otherLabel Download", name)
+        return Result(true, "$name <- $otherLabel $rel", name)
     }
 }

@@ -6,6 +6,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
@@ -15,13 +16,14 @@ import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
 
-/** A small bug that wiggles its legs and antennae every 15 seconds. */
+/** A small bug with short curved legs; it wiggles its legs and antennae every 15 seconds. */
 class BugView(ctx: Context) : View(ctx) {
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rect = RectF()
+    private val limb = Path()
     private var phase = 0f
     private val handler = Handler(Looper.getMainLooper())
     private var anim: ValueAnimator? = null
@@ -65,34 +67,38 @@ class BugView(ctx: Context) : View(ctx) {
 
         stroke.color = tint
         fill.color = tint
-        stroke.strokeWidth = 1.7f * u
+        stroke.strokeWidth = 1.5f * u
 
         val env = sin(PI * phase).toFloat()
         val w = env * sin(phase * 2f * PI.toFloat() * 4f)   // -1..1 oscillation
 
-        fun limb(ax: Float, ay: Float, ex: Float, ey: Float, deg: Float) {
+        // one short curved limb: start (ax, ay) -> control (cx, cy) -> end (ex, ey), rotated around its start
+        fun curve(ax: Float, ay: Float, cx: Float, cy: Float, ex: Float, ey: Float, deg: Float) {
+            limb.reset()
+            limb.moveTo(x(ax), y(ay))
+            limb.quadTo(x(cx), y(cy), x(ex), y(ey))
             c.save()
             c.rotate(deg, x(ax), y(ay))
-            c.drawLine(x(ax), y(ay), x(ex), y(ey), stroke)
+            c.drawPath(limb, stroke)
             c.restore()
         }
 
-        // legs: tripod gait (alternating sides and rows)
-        val ay = floatArrayOf(10.8f, 14.4f, 18.0f)
-        val ey = floatArrayOf(8.8f, 14.4f, 20.0f)
-        val ex = floatArrayOf(3.2f, 2.4f, 3.3f)
-        for (i in 0 until 3) {
-            val s = if (i % 2 == 0) 1f else -1f
-            limb(7.8f, ay[i], ex[i], ey[i], 24f * w * s)
-            limb(24f - 7.8f, ay[i], 24f - ex[i], ey[i], -24f * w * s)
-        }
-        // antennae
-        limb(10.7f, 4.5f, 8.4f, 1.6f, 30f * w)
-        limb(13.3f, 4.5f, 15.6f, 1.6f, -30f * w)
+        // legs: short, curved, tripod gait
+        val s0 = 1f; val s1 = -1f
+        curve(8.0f, 10.8f, 5.6f, 9.4f, 4.2f, 11.0f, 16f * w * s0)
+        curve(7.6f, 14.2f, 4.8f, 13.6f, 3.8f, 15.4f, 16f * w * s1)
+        curve(8.0f, 17.6f, 5.6f, 18.2f, 4.6f, 20.0f, 16f * w * s0)
+        curve(16.0f, 10.8f, 18.4f, 9.4f, 19.8f, 11.0f, -16f * w * s0)
+        curve(16.4f, 14.2f, 19.2f, 13.6f, 20.2f, 15.4f, -16f * w * s1)
+        curve(16.0f, 17.6f, 18.4f, 18.2f, 19.4f, 20.0f, -16f * w * s0)
+
+        // short curved antennae
+        curve(11.2f, 4.6f, 10.4f, 3.0f, 9.2f, 2.7f, 22f * w)
+        curve(12.8f, 4.6f, 13.6f, 3.0f, 14.8f, 2.7f, -22f * w)
 
         // head and body
-        c.drawCircle(x(12f), y(5.9f), 2.5f * u, fill)
-        rect.set(x(7.4f), y(8.6f), x(16.6f), y(20.6f))
+        c.drawCircle(x(12f), y(6.2f), 2.3f * u, fill)
+        rect.set(x(7.6f), y(8.9f), x(16.4f), y(20.4f))
         c.drawOval(rect, fill)
     }
 }

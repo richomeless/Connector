@@ -139,7 +139,9 @@ class MainActivity : Activity() {
     private val onPrimary get() = getColor(if (night) android.R.color.system_accent1_900 else android.R.color.system_accent1_0)
     private val tonal get() = getColor(if (night) android.R.color.system_accent2_700 else android.R.color.system_accent2_200)
     private val onTonal get() = getColor(if (night) android.R.color.system_accent2_100 else android.R.color.system_accent2_900)
-    private val fileColor get() = getColor(if (night) android.R.color.system_accent3_200 else android.R.color.system_accent3_700)
+    private val c0 get() = if (night) 0xFF4DD0E1.toInt() else 0xFF00838F.toInt()      // profile 0: teal
+    private val c10 get() = if (night) 0xFFCE93D8.toInt() else 0xFF7B1FA2.toInt()     // profile 10: violet
+    private val amber get() = if (night) 0xFFFFC857.toInt() else 0xFFB26A00.toInt()   // file name
     private val green get() = if (night) 0xFF4ADE80.toInt() else 0xFF1E8E3E.toInt()
     private val red get() = if (night) 0xFFF2564B.toInt() else 0xFFC62828.toInt()
 
@@ -166,6 +168,8 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll = ScrollView(this).apply {
             isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             addView(root)
             // Padding uses the insets as if the bars were visible, so hiding the status bar never shifts the layout.
             setOnApplyWindowInsetsListener { _, insets ->
@@ -187,17 +191,23 @@ class MainActivity : Activity() {
             }
         }
 
-        root.addView(TextView(this).apply {
-            this.text = "Connector"
-            textSize = 34f
-            setTextColor(cText)
+        root.addView(LogoView(this).apply {
+            colorA = if (night) getColor(android.R.color.system_accent1_300) else getColor(android.R.color.system_accent1_600)
+            colorB = if (night) getColor(android.R.color.system_accent3_300) else getColor(android.R.color.system_accent3_600)
+            pulseColor = if (night) 0xFFFFFFFF.toInt() else 0xFF1B1B1F.toInt()
+            contentDescription = "Connector"
         })
         root.addView(TextView(this).apply {
-            this.text = "${Bridge.meStorage}  \u2194  ${Bridge.otherStorage}"
+            val s0 = Bridge.meStorage
+            val s1 = Bridge.otherStorage
+            val sp = SpannableString("$s0  \u2194  $s1")
+            sp.setSpan(ForegroundColorSpan(colorOf(s0)), 0, s0.length, 0)
+            sp.setSpan(ForegroundColorSpan(cSub), s0.length, s0.length + 5, 0)
+            sp.setSpan(ForegroundColorSpan(colorOf(s1)), s0.length + 5, sp.length, 0)
+            this.text = sp
             textSize = 15f
             typeface = Typeface.MONOSPACE
-            setTextColor(cSub)
-            setPadding(0, dp(2), 0, dp(20))
+            setPadding(0, dp(4), 0, dp(20))
         })
 
         // Status card
@@ -217,6 +227,15 @@ class MainActivity : Activity() {
         root.addView(button("To ${Bridge.otherName}", tonal, onTonal) {
             runAction("To ${Bridge.otherName}") { Bridge.pushNewest(it) }
         })
+
+        // Transfer folder selector
+        root.addView(TextView(this).apply {
+            this.text = "Transfer folder"
+            textSize = 13f
+            setTextColor(cSub)
+            setPadding(dp(4), dp(16), 0, dp(6))
+        })
+        root.addView(folderRow())
 
         // Live result: typewriter text inside a box that unfolds smoothly
         val resCard = card().also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) }
@@ -308,6 +327,51 @@ class MainActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
+    private fun colorOf(storage: String): Int = if (storage.endsWith("/0")) c0 else c10
+
+    /** Colors a command line by the profile it touches (0 teal, 10 violet). */
+    private fun lineColor(line: String): Int? {
+        val mm = Regex("--user\\s+(\\d+)|/emulated/(\\d+)").find(line)
+            ?: return if (line.startsWith("#")) cText else null
+        val id = mm.groupValues[1].ifEmpty { mm.groupValues[2] }
+        return when (id) { "0" -> c0; "10" -> c10; else -> null }
+    }
+
+    private val chips = LinkedHashMap<Folder, TextView>()
+
+    private fun styleChip(tv: TextView, selected: Boolean) {
+        val fill = if (selected) primary else tonal
+        tv.setTextColor(if (selected) onPrimary else onTonal)
+        tv.background = RippleDrawable(
+            ColorStateList.valueOf(0x22000000),
+            GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(fill) }, null
+        )
+    }
+
+    private fun folderRow(): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val current = Bridge.currentFolder(this)
+        for (f in Folder.values()) {
+            val tv = TextView(this).apply {
+                this.text = f.label
+                textSize = 15f
+                gravity = Gravity.CENTER
+                isClickable = true
+                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                    if (f.ordinal > 0) marginStart = dp(8)
+                }
+                setOnClickListener {
+                    Bridge.selectFolder(this@MainActivity, f)
+                    chips.forEach { (k, v) -> styleChip(v, k == f) }
+                }
+            }
+            styleChip(tv, f == current)
+            chips[f] = tv
+            row.addView(tv)
+        }
+        return row
+    }
+
     private fun refresh() {
         val ready = Bridge.ready()
         val label = if (ready) "Shizuku ready" else "Shizuku not running or not granted"
@@ -327,7 +391,7 @@ class MainActivity : Activity() {
         busy = true
         typer.enqueue("# $label", cText)
         Bridge.onLine = { line ->
-            runOnUiThread { typer.enqueue(line, if (line.startsWith("#")) cText else null) }
+            runOnUiThread { typer.enqueue(line, lineColor(line)) }
         }
         val app = applicationContext
         Thread {
@@ -338,7 +402,7 @@ class MainActivity : Activity() {
                 Bridge.onLine = null
                 if (r.ok) {
                     typer.enqueue("\u2713 Done", green)
-                    if (r.name.isNotEmpty()) typer.enqueue("\u2192 ${r.name}", fileColor)
+                    if (r.name.isNotEmpty()) typer.enqueue("\u2192 ${r.name}", amber)
                 } else {
                     typer.enqueue("\u2717 ${r.message}", red)
                 }
