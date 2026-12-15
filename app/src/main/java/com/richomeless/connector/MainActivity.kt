@@ -1,48 +1,117 @@
 package com.richomeless.connector
 
 import android.app.Activity
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import rikka.shizuku.Shizuku
 
 class MainActivity : Activity() {
 
-    private lateinit var status: TextView
-    private lateinit var log: TextView
+    private val night get() =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    // Material You palette from the system's dynamic colors
+    private val bg get() = getColor(if (night) android.R.color.system_neutral1_900 else android.R.color.system_neutral1_10)
+    private val card get() = getColor(if (night) android.R.color.system_neutral2_800 else android.R.color.system_accent2_100)
+    private val text get() = getColor(if (night) android.R.color.system_neutral1_100 else android.R.color.system_neutral1_900)
+    private val subText get() = getColor(if (night) android.R.color.system_neutral2_300 else android.R.color.system_neutral2_700)
+    private val primary get() = getColor(if (night) android.R.color.system_accent1_200 else android.R.color.system_accent1_600)
+    private val onPrimary get() = getColor(if (night) android.R.color.system_accent1_900 else android.R.color.system_accent1_0)
+    private val tonal get() = getColor(if (night) android.R.color.system_accent2_700 else android.R.color.system_accent2_200)
+    private val onTonal get() = getColor(if (night) android.R.color.system_accent2_100 else android.R.color.system_accent2_900)
+
+    private lateinit var statusText: TextView
+    private lateinit var grantBtn: Button
+    private lateinit var resultText: TextView
 
     private val permListener =
         Shizuku.OnRequestPermissionResultListener { _, _ -> runOnUiThread { refresh() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = (20 * resources.displayMetrics.density).toInt()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(pad, pad * 2, pad, pad)
-        }
-        status = TextView(this).apply { textSize = 16f }
-        val grant = Button(this).apply {
-            text = "Grant Shizuku access"
-            setOnClickListener {
-                try { Shizuku.requestPermission(1) } catch (_: Throwable) {}
+        window.decorView.setBackgroundColor(bg)
+
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(root)
+            setOnApplyWindowInsetsListener { _, insets ->
+                val b = insets.getInsets(WindowInsets.Type.systemBars())
+                root.setPadding(dp(20) + b.left, dp(28) + b.top, dp(20) + b.right, dp(24) + b.bottom)
+                insets
             }
         }
-        val pull = Button(this).apply {
-            text = "Pull newest from Secure Folder Download"
-            setOnClickListener { doPull() }
+
+        root.addView(TextView(this).apply {
+            this.text = "Connector"
+            textSize = 34f
+            setTextColor(text)
+        })
+        root.addView(TextView(this).apply {
+            this.text = "Main profile \u2194 Secure Folder"
+            textSize = 15f
+            setTextColor(subText)
+            setPadding(0, dp(2), 0, dp(20))
+        })
+
+        // Status card
+        val statusCard = card()
+        statusText = TextView(this).apply { textSize = 17f; setTextColor(text) }
+        grantBtn = button("Grant Shizuku access", tonal, onTonal) {
+            try { Shizuku.requestPermission(1) } catch (_: Throwable) {}
         }
-        val hint = TextView(this).apply {
-            text = "Send: share any file to Connector.\nReceive: save the file in the Secure Folder's Download, then tap Pull here or use the \"Pull from Vault\" Quick Settings tile."
-            textSize = 13f
-            setPadding(0, pad, 0, pad)
+        statusCard.addView(statusText)
+        statusCard.addView(grantBtn)
+        root.addView(statusCard)
+
+        // Pull
+        root.addView(button("Pull from Secure Folder", primary, onPrimary) { doPull() }.also {
+            (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16)
+        })
+
+        // How it works
+        val howCard = card().also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) }
+        howCard.addView(TextView(this).apply {
+            this.text = "How it works"
+            textSize = 15f
+            setTextColor(text)
+        })
+        howCard.addView(TextView(this).apply {
+            this.text = "Send: share any file to Connector.\n\nReceive: save the file in the Secure Folder's Download, then tap Pull here or use the \"Pull from Vault\" Quick Settings tile."
+            textSize = 14f
+            setTextColor(subText)
+            setPadding(0, dp(8), 0, 0)
+        })
+        root.addView(howCard)
+
+        // Last result
+        val resCard = card().also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) }
+        resCard.addView(TextView(this).apply {
+            this.text = "Last result"
+            textSize = 15f
+            setTextColor(text)
+        })
+        resultText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(subText)
+            setPadding(0, dp(8), 0, 0)
+            setTextIsSelectable(true)
         }
-        log = TextView(this).apply { textSize = 14f }
-        root.addView(status); root.addView(grant); root.addView(pull); root.addView(hint); root.addView(log)
-        setContentView(root)
+        resCard.addView(resultText)
+        root.addView(resCard)
+
+        setContentView(scroll)
         try { Shizuku.addRequestPermissionResultListener(permListener) } catch (_: Throwable) {}
     }
 
@@ -53,22 +122,40 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(20), dp(18), dp(20), dp(18))
+        background = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(card) }
+        layoutParams = LinearLayout.LayoutParams(-1, -2)
+    }
+
+    private fun button(label: String, fill: Int, fg: Int, onClick: () -> Unit) = Button(this).apply {
+        this.text = label
+        isAllCaps = false
+        textSize = 16f
+        setTextColor(fg)
+        stateListAnimator = null
+        val shape = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(fill) }
+        background = RippleDrawable(ColorStateList.valueOf((fg and 0x00FFFFFF) or 0x33000000), shape, null)
+        layoutParams = LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(12); gravity = Gravity.CENTER }
+        setOnClickListener { onClick() }
+    }
+
     private fun refresh() {
-        status.text = when {
-            Bridge.ready() -> "Shizuku: ready"
-            else -> "Shizuku: not running or not granted"
-        }
+        val ready = Bridge.ready()
+        statusText.text = if (ready) "\u25CF  Shizuku ready" else "\u25CF  Shizuku not running or not granted"
+        statusText.setTextColor(if (ready) text else 0xFFB3261E.toInt())
+        grantBtn.visibility = if (ready) View.GONE else View.VISIBLE
+        resultText.text = Bridge.lastResult(this).ifEmpty { "Nothing yet" }
     }
 
     private fun doPull() {
-        if (!Bridge.ready()) { log.text = "Grant Shizuku access first"; return }
-        log.text = "Pulling..."
+        if (!Bridge.ready()) { resultText.text = "Grant Shizuku access first"; return }
+        resultText.text = "Pulling..."
         val app = applicationContext
         Thread {
-            val r = try { Bridge.pull(app) } catch (e: Throwable) {
-                Bridge.Result(false, e.message ?: "error")
-            }
-            runOnUiThread { log.text = if (r.ok) "Pulled: ${r.message}" else r.message }
+            Bridge.pull(app)
+            runOnUiThread { resultText.text = Bridge.lastResult(app) }
         }.start()
     }
 }

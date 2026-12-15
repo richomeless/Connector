@@ -1,4 +1,7 @@
 <resources>
-    <style name="Theme.Connector" parent="android:Theme.DeviceDefault.DayNight" />
+    <style name="Theme.Connector" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
     <style name="Theme.Share" parent="android:Theme.Translucent.NoTitleBar" />
 </resources>
