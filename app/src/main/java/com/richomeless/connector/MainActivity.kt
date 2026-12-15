@@ -410,26 +410,19 @@ class MainActivity : Activity() {
             setTextColor(onTonal)
             background = bgShape
             layoutParams = LinearLayout.LayoutParams(0, -1, sideW)
-            // Press: this button grows and the opposite button shrinks by the same
-            // amount, so the pink number cell keeps its exact width and the number
-            // stays centered in it. Release: spring back.
+            // Press: this button grows toward the number cell and squeezes it,
+            // so the pink cell dances; release: spring back. The number itself
+            // stays centered in the cell (see setHorizontallyScrolling below).
             setOnTouchListener { v, e ->
-                val other = if (step < 0) plusBtn else minusBtn
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         Haptics.tick(this@MainActivity)
                         startHold(step)
-                        animWeights(
-                            mapOf(v to 1.85f, other to (sideW * 2 - 1.85f), numberField to midW),
-                            150, DecelerateInterpolator()
-                        )
+                        animWeights(mapOf(v to 1.85f, numberField to 0.85f), 150, DecelerateInterpolator())
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         stopHold()
-                        animWeights(
-                            mapOf(v to sideW, other to sideW, numberField to midW),
-                            420, OvershootInterpolator(3f)
-                        )
+                        animWeights(mapOf(v to sideW, numberField to midW), 420, OvershootInterpolator(3f))
                     }
                 }
                 false
@@ -450,6 +443,10 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_NUMBER
             imeOptions = EditorInfo.IME_ACTION_DONE
             setSingleLine()
+            // No horizontal text scrolling: the layout is always the cell width,
+            // so gravity CENTER keeps the number dead center while the cell
+            // is squeezed by the +/- animation, instead of drifting to an edge.
+            setHorizontallyScrolling(false)
             setSelectAllOnFocus(true)
             isCursorVisible = false
             highlightColor = Color.TRANSPARENT
@@ -472,7 +469,6 @@ class MainActivity : Activity() {
             }
             setOnClickListener { selectAll() }
             gravity = Gravity.CENTER
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
             textSize = 20f
             setTextColor(onPrimary)
             background = segBg(primary, i, i, i, i)
@@ -576,7 +572,6 @@ class MainActivity : Activity() {
         getSystemService(InputMethodManager::class.java)
             .hideSoftInputFromWindow(numberField.windowToken, 0)
         window.insetsController?.hide(WindowInsets.Type.ime())
-        numberField.scrollTo(0, 0)
         numberField.invalidate()
         numberField.post {
             if (!numberField.hasFocus()) {
@@ -625,16 +620,15 @@ class MainActivity : Activity() {
             numberField.isFocusableInTouchMode = false
             Selection.removeSelection(numberField.text)
         }
-        // No scale pulse and no leftover text scroll: the number must sit dead
-        // center in the pink cell while holding, not drift to an edge.
-        numberField.animate().cancel()
-        numberField.scaleX = 1f
-        numberField.scaleY = 1f
-        numberField.translationX = 0f
-        numberField.translationY = 0f
-        numberField.scrollTo(0, 0)
+        numberField.requestLayout()
         numberField.invalidate()
         Bridge.setCount(this, n)
+        // The little scale pulse on every step, around the cell center.
+        numberField.animate().cancel()
+        numberField.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90).withEndAction {
+            numberField.animate().scaleX(1f).scaleY(1f).setDuration(260)
+                .setInterpolator(OvershootInterpolator(3f)).start()
+        }.start()
     }
 
     // ---------------------------------------------------------------- folder toggle
