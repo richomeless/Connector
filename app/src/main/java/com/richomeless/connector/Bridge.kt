@@ -22,7 +22,7 @@ object Bridge {
     private const val PULL_WHERE = "relative_path='Download/' AND is_pending=0 AND is_trashed=0"
     private const val ANY_WHERE = "relative_path='Download/'"
 
-    class Result(val ok: Boolean, val message: String)
+    class Result(val ok: Boolean, val message: String, val name: String = "")
     private class Out(val out: String, val err: String)
 
     /** User id this copy of the app is running in (0 = main, 10 = Secure Folder). */
@@ -32,6 +32,8 @@ object Bridge {
 
     val meLabel: String get() = if (meId == 0) "Main (0)" else "Secure Folder ($meId)"
     val otherLabel: String get() = if (meId == 0) "Secure Folder (10)" else "Main (0)"
+    val meStorage: String get() = "/emulated/$meId"
+    val otherStorage: String get() = "/emulated/$other"
     val otherName: String get() = if (meId == 0) "Secure Folder" else "Main"
 
     /** Receives every command / step as it runs, for the animated result view. */
@@ -181,7 +183,7 @@ object Bridge {
                 "Write failed for $name (exit=$code, sent=$bytes, stored=$size) $copyError ${short(err)}"
             )
         }
-        return Result(true, "$name -> $otherLabel Download ($bytes bytes)")
+        return Result(true, "$name -> $otherLabel Download ($bytes bytes)", name)
     }
 
     /** Share intent: a content Uri from the sharing app -> other profile's Download. */
@@ -248,6 +250,6 @@ object Bridge {
         val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
         ctx.contentResolver.update(dst, done, null, null)
         content("delete", "--user", src, "--uri", "$FILES/$id")
-        return Result(true, "$name <- $otherLabel Download")
+        return Result(true, "$name <- $otherLabel Download", name)
     }
 }

@@ -21,6 +21,7 @@ class PullTileService : TileService() {
             val r = try { Bridge.pull(app) } catch (e: Throwable) {
                 Bridge.Result(false, e.message ?: "error")
             }
+            Haptics.done(app, r.ok)
             android.os.Handler(app.mainLooper).post {
                 Toast.makeText(
                     app,

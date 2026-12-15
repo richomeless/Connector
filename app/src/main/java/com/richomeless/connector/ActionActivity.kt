@@ -21,6 +21,7 @@ class ActionActivity : Activity() {
             } catch (e: Throwable) {
                 Bridge.Result(false, e.message ?: "error")
             }
+            Haptics.done(app, r.ok)
             runOnUiThread {
                 toast(if (r.ok) r.message else "Failed: ${r.message.take(160)}")
                 finish()

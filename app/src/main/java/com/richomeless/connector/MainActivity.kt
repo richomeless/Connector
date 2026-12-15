@@ -11,59 +11,116 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.ImageButton
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import rikka.shizuku.Shizuku
+import kotlin.math.abs
+import kotlin.math.exp
 
-/** Types queued lines into a TextView character by character, one batch per display frame. */
-class Typer(private val tv: TextView) : Choreographer.FrameCallback {
-    private val queue = java.util.ArrayDeque<String>()
-    private val shown = StringBuilder()
-    private var cur: String? = null
+/**
+ * Types colored lines into [tv] character by character (one batch per display frame) while
+ * [box] smoothly unfolds to the text height, so the result list drops open instead of jumping.
+ */
+class Typer(private val tv: TextView, private val box: View) : Choreographer.FrameCallback {
+    private class Line(val text: String, val color: Int?)
+
+    private val queue = java.util.ArrayDeque<Line>()
+    private val sb = SpannableStringBuilder()
+    private var cur: Line? = null
     private var pos = 0
+    private var curStart = 0
+    private var span: ForegroundColorSpan? = null
     private var running = false
+    private var lastNs = 0L
+    private var h = -1f
 
     fun reset() {
-        queue.clear(); shown.setLength(0); cur = null; pos = 0; tv.text = ""
+        queue.clear(); sb.clear(); sb.clearSpans()
+        cur = null; pos = 0; span = null
+        start()
     }
 
-    fun enqueue(line: String) {
-        queue.add(line)
+    fun enqueue(text: String, color: Int? = null) {
+        queue.add(Line(text, color))
+        start()
+    }
+
+    private fun start() {
         if (!running) {
             running = true
+            lastNs = 0L
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
 
     override fun doFrame(frameTimeNanos: Long) {
+        val dt = if (lastNs == 0L) 1f / 60f else ((frameTimeNanos - lastNs) / 1e9f).coerceAtMost(0.05f)
+        lastNs = frameTimeNanos
+
+        // 1) typing: speed grows with the backlog so long output never lags behind
         var backlog = 0
-        for (q in queue) backlog += q.length
-        cur?.let { backlog += it.length - pos }
+        for (l in queue) backlog += l.text.length
+        cur?.let { backlog += it.text.length - pos }
         var n = (2 + backlog / 30).coerceAtMost(48)
         while (n > 0) {
             if (cur == null) {
-                cur = queue.poll() ?: break
-                pos = 0
+                val l = queue.poll() ?: break
+                cur = l; pos = 0; curStart = sb.length
+                span = l.color?.let { ForegroundColorSpan(it) }
             }
             val c = cur!!
-            shown.append(c[pos]); pos++; n--
-            if (pos >= c.length) { shown.append('\n'); cur = null }
+            sb.append(c.text[pos]); pos++; n--
+            span?.let { sb.setSpan(it, curStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+            if (pos >= c.text.length) { sb.append('\n'); cur = null; span = null }
         }
-        if (shown.length > 5000) shown.delete(0, shown.length - 4000)
-        val busy = cur != null || queue.isNotEmpty()
-        tv.text = if (busy) shown.toString() + "\u258C" else shown.toString().trimEnd()
-        if (busy) Choreographer.getInstance().postFrameCallback(this) else running = false
+        if (sb.length > 6000) {
+            sb.delete(0, 2000)
+            curStart = (curStart - 2000).coerceAtLeast(0)
+        }
+        val typing = cur != null || queue.isNotEmpty()
+        val shown = SpannableStringBuilder(sb)
+        if (typing) shown.append("\u258C")
+        else if (shown.isNotEmpty() && shown[shown.length - 1] == '\n') shown.delete(shown.length - 1, shown.length)
+        tv.text = shown
+
+        // 2) unfold: ease the container height toward the text height (frame-rate independent)
+        var animating = false
+        val w = box.width
+        if (w > 0) {
+            tv.measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val target = tv.measuredHeight.toFloat()
+            if (h < 0f) h = box.height.toFloat()
+            h += (target - h) * (1f - exp(-dt * 14f))
+            if (abs(target - h) < 0.5f) h = target
+            animating = abs(target - h) > 0.5f
+            val lp = box.layoutParams
+            if (animating || typing) {
+                lp.height = h.toInt()
+            } else {
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                h = -1f
+            }
+            box.layoutParams = lp
+        }
+
+        if (typing || animating) Choreographer.getInstance().postFrameCallback(this) else running = false
     }
 }
 
@@ -82,6 +139,7 @@ class MainActivity : Activity() {
     private val onPrimary get() = getColor(if (night) android.R.color.system_accent1_900 else android.R.color.system_accent1_0)
     private val tonal get() = getColor(if (night) android.R.color.system_accent2_700 else android.R.color.system_accent2_200)
     private val onTonal get() = getColor(if (night) android.R.color.system_accent2_100 else android.R.color.system_accent2_900)
+    private val fileColor get() = getColor(if (night) android.R.color.system_accent3_200 else android.R.color.system_accent3_700)
     private val green get() = if (night) 0xFF4ADE80.toInt() else 0xFF1E8E3E.toInt()
     private val red get() = if (night) 0xFFF2564B.toInt() else 0xFFC62828.toInt()
 
@@ -135,8 +193,9 @@ class MainActivity : Activity() {
             setTextColor(cText)
         })
         root.addView(TextView(this).apply {
-            this.text = "This profile: ${Bridge.meLabel}  \u2194  ${Bridge.otherLabel}"
+            this.text = "${Bridge.meStorage}  \u2194  ${Bridge.otherStorage}"
             textSize = 15f
+            typeface = Typeface.MONOSPACE
             setTextColor(cSub)
             setPadding(0, dp(2), 0, dp(20))
         })
@@ -159,7 +218,7 @@ class MainActivity : Activity() {
             runAction("To ${Bridge.otherName}") { Bridge.pushNewest(it) }
         })
 
-        // Live result (typewriter)
+        // Live result: typewriter text inside a box that unfolds smoothly
         val resCard = card().also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) }
         resCard.addView(TextView(this).apply {
             this.text = "Result"
@@ -171,10 +230,15 @@ class MainActivity : Activity() {
             typeface = Typeface.MONOSPACE
             setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
+            layoutParams = FrameLayout.LayoutParams(-1, -2)
         }
-        resCard.addView(resultText)
+        val box = FrameLayout(this).apply {
+            clipChildren = true
+            addView(resultText)
+        }
+        resCard.addView(box)
         root.addView(resCard)
-        typer = Typer(resultText)
+        typer = Typer(resultText, box)
         resultText.text = Bridge.lastResult(this).ifEmpty { "Nothing yet" }
 
         // How it works
@@ -192,20 +256,21 @@ class MainActivity : Activity() {
         })
         root.addView(howCard)
 
-        // Bug button (bottom-left): copy logs
+        // Bug (bottom-left): tap to copy logs; wiggles every 15 seconds
         root.addView(LinearLayout(this).apply {
             gravity = Gravity.START
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
-            addView(ImageButton(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_bug)
-                setColorFilter(cSub)
+            addView(BugView(this@MainActivity).apply {
+                tint = cSub
                 contentDescription = "Copy logs"
+                isClickable = true
                 background = RippleDrawable(
                     ColorStateList.valueOf((cSub and 0x00FFFFFF) or 0x33000000), null,
                     GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFFFFFFF.toInt()) }
                 )
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
                 setOnClickListener {
+                    wiggle()
                     val cm = getSystemService(ClipboardManager::class.java)
                     cm.setPrimaryClip(ClipData.newPlainText("Connector log", Bridge.fullLog(this@MainActivity)))
                     Toast.makeText(this@MainActivity, "Logs copied", Toast.LENGTH_SHORT).show()
@@ -256,12 +321,14 @@ class MainActivity : Activity() {
         if (busy) return
         typer.reset()
         if (!Bridge.ready()) {
-            typer.enqueue("! Grant Shizuku access first")
+            typer.enqueue("! Grant Shizuku access first", red)
             return
         }
         busy = true
-        typer.enqueue("# $label")
-        Bridge.onLine = { line -> runOnUiThread { typer.enqueue(line) } }
+        typer.enqueue("# $label", cText)
+        Bridge.onLine = { line ->
+            runOnUiThread { typer.enqueue(line, if (line.startsWith("#")) cText else null) }
+        }
         val app = applicationContext
         Thread {
             val r = try { action(app) } catch (e: Throwable) {
@@ -269,7 +336,13 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 Bridge.onLine = null
-                typer.enqueue((if (r.ok) "\u2713 " else "\u2717 ") + r.message)
+                if (r.ok) {
+                    typer.enqueue("\u2713 Done", green)
+                    if (r.name.isNotEmpty()) typer.enqueue("\u2192 ${r.name}", fileColor)
+                } else {
+                    typer.enqueue("\u2717 ${r.message}", red)
+                }
+                Haptics.done(app, r.ok)
                 busy = false
             }
         }.start()

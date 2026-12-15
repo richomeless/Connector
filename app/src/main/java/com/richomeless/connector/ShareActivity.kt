@@ -37,6 +37,7 @@ class ShareActivity : Activity() {
                 }
                 if (r.ok) ok++ else lastError = r.message
             }
+            Haptics.done(app, ok == uris.size)
             runOnUiThread {
                 toast(
                     if (ok == uris.size) "Sent $ok file(s) to the other profile"
