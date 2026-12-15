@@ -11,12 +11,14 @@ import android.graphics.Shader
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.View
-import kotlin.math.PI
-import kotlin.math.sin
 
 /**
  * Hand-drawn monoline "Connector" wordmark (its own letterforms, not a system font).
- * Life signs: a light pulse travels along the strokes, the stroke breathes, and a status dot beats at the end.
+ * The animation is the widget logo animation, exactly: a white pulse trims along
+ * each letter in turn over a 4200 ms loop (same keyframes as widget_logo_avd.xml),
+ * and the status dot beats with an expanding ring every 1400 ms.
+ * Driven by the wall clock, not a ValueAnimator, so the Developer options
+ * animator-duration scale cannot change its speed.
  */
 class LogoView(ctx: Context) : View(ctx) {
 
@@ -27,17 +29,14 @@ class LogoView(ctx: Context) : View(ctx) {
     var pulseColor: Int = 0xFFFFFFFF.toInt()
         set(v) { field = v; invalidate() }
 
-    private val path = Path()
+    private val letters = ArrayList<Path>()
+    private val letterContours = ArrayList<List<Float>>()
+    private val letterTotals = ArrayList<Float>()
     private val seg = Path()
-    private val contourLen = ArrayList<Float>()
-    private var total = 0f
     private var wordWidth = 0f
 
     private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = 2.5f
-    }
-    private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = 5.2f
     }
     private val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND; strokeWidth = 3.1f
@@ -48,9 +47,6 @@ class LogoView(ctx: Context) : View(ctx) {
     private var t = 0f
     private var startMs = 0L
 
-    // Driven by the wall clock, not a ValueAnimator, so the Developer options
-    // animator-duration scale cannot speed it up: one loop is always the same
-    // 4200 ms as the widget logo animation.
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             t = ((SystemClock.uptimeMillis() - startMs) % 4200L) / 4200f
@@ -58,6 +54,13 @@ class LogoView(ctx: Context) : View(ctx) {
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
+
+    // Widget keyframes per letter: trimPathEnd rises 0 -> 1 between
+    // [endFrom, endTo], trimPathStart rises 0 -> 1 between [startFrom, startTo].
+    private val endFrom = floatArrayOf(0.04f, 0.12f, 0.21f, 0.29f, 0.38f, 0.47f, 0.55f, 0.64f, 0.72f)
+    private val endTo = floatArrayOf(0.18f, 0.27f, 0.35f, 0.43f, 0.52f, 0.60f, 0.69f, 0.78f, 0.86f)
+    private val startFrom = floatArrayOf(0.10f, 0.18f, 0.27f, 0.35f, 0.44f, 0.53f, 0.61f, 0.70f, 0.78f)
+    private val startTo = floatArrayOf(0.24f, 0.33f, 0.41f, 0.49f, 0.58f, 0.67f, 0.75f, 0.84f, 0.92f)
 
     private val unit get() = resources.displayMetrics.density * 1.3f
     private val pad get() = resources.displayMetrics.density * 6f
@@ -67,44 +70,46 @@ class LogoView(ctx: Context) : View(ctx) {
     private fun build() {
         var x = 0f
         val gap = 5.5f
-        fun bigC(ox: Float) { path.arcTo(RectF(ox, 0f, ox + 16f, 20f), -40f, -280f, true) }
-        fun smallC(ox: Float) { path.arcTo(RectF(ox, 7f, ox + 13f, 20f), -40f, -280f, true) }
-        fun o(ox: Float) { path.addOval(RectF(ox, 7f, ox + 13f, 20f), Path.Direction.CW) }
-        fun n(ox: Float) {
-            path.moveTo(ox, 20f); path.lineTo(ox, 7f)
-            path.moveTo(ox, 12.5f)
-            path.cubicTo(ox + 0.5f, 8.5f, ox + 3.5f, 7f, ox + 6.5f, 7f)
-            path.cubicTo(ox + 10f, 7f, ox + 12f, 9f, ox + 12f, 13f)
-            path.lineTo(ox + 12f, 20f)
+        fun letter(w: Float, draw: (Path, Float) -> Unit) {
+            val p = Path()
+            draw(p, x)
+            letters.add(p)
+            val lens = ArrayList<Float>()
+            var total = 0f
+            val pm = PathMeasure(p, false)
+            do { val l = pm.length; lens.add(l); total += l } while (pm.nextContour())
+            letterContours.add(lens)
+            letterTotals.add(total)
+            x += w + gap
         }
-        fun e(ox: Float) {
-            path.moveTo(ox, 13.5f); path.lineTo(ox + 13f, 13.5f)
-            path.arcTo(RectF(ox, 7f, ox + 13f, 20f), 0f, -320f, false)
+        letter(16f) { p, ox -> p.arcTo(RectF(ox, 0f, ox + 16f, 20f), -40f, -280f, true) }
+        letter(13f) { p, ox -> p.addOval(RectF(ox, 7f, ox + 13f, 20f), Path.Direction.CW) }
+        repeat(2) {
+            letter(12f) { p, ox ->
+                p.moveTo(ox, 20f); p.lineTo(ox, 7f)
+                p.moveTo(ox, 12.5f)
+                p.cubicTo(ox + 0.5f, 8.5f, ox + 3.5f, 7f, ox + 6.5f, 7f)
+                p.cubicTo(ox + 10f, 7f, ox + 12f, 9f, ox + 12f, 13f)
+                p.lineTo(ox + 12f, 20f)
+            }
         }
-        fun tt(ox: Float) {
-            path.moveTo(ox + 4.5f, 2f); path.lineTo(ox + 4.5f, 16.5f)
-            path.quadTo(ox + 4.5f, 20f, ox + 8.5f, 20f)
-            path.moveTo(ox, 7f); path.lineTo(ox + 9f, 7f)
+        letter(13f) { p, ox ->
+            p.moveTo(ox, 13.5f); p.lineTo(ox + 13f, 13.5f)
+            p.arcTo(RectF(ox, 7f, ox + 13f, 20f), 0f, -320f, false)
         }
-        fun r(ox: Float) {
-            path.moveTo(ox, 20f); path.lineTo(ox, 7f)
-            path.moveTo(ox, 13f)
-            path.cubicTo(ox + 1f, 8.5f, ox + 3.5f, 7f, ox + 7.5f, 7f)
+        letter(13f) { p, ox -> p.arcTo(RectF(ox, 7f, ox + 13f, 20f), -40f, -280f, true) }
+        letter(9f) { p, ox ->
+            p.moveTo(ox + 4.5f, 2f); p.lineTo(ox + 4.5f, 16.5f)
+            p.quadTo(ox + 4.5f, 20f, ox + 8.5f, 20f)
+            p.moveTo(ox, 7f); p.lineTo(ox + 9f, 7f)
         }
-        bigC(x); x += 16f + gap
-        o(x); x += 13f + gap
-        n(x); x += 12f + gap
-        n(x); x += 12f + gap
-        e(x); x += 13f + gap
-        smallC(x); x += 13f + gap
-        tt(x); x += 9f + gap
-        o(x); x += 13f + gap
-        r(x); x += 8f
-        wordWidth = x
-
-        val pm = PathMeasure(path, false)
-        total = 0f
-        do { val l = pm.length; contourLen.add(l); total += l } while (pm.nextContour())
+        letter(13f) { p, ox -> p.addOval(RectF(ox, 7f, ox + 13f, 20f), Path.Direction.CW) }
+        letter(8f) { p, ox ->
+            p.moveTo(ox, 20f); p.lineTo(ox, 7f)
+            p.moveTo(ox, 13f)
+            p.cubicTo(ox + 1f, 8.5f, ox + 3.5f, 7f, ox + 7.5f, 7f)
+        }
+        wordWidth = x - gap
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -126,6 +131,9 @@ class LogoView(ctx: Context) : View(ctx) {
         super.onDetachedFromWindow()
     }
 
+    private fun ramp(from: Float, to: Float): Float =
+        ((t - from) / (to - from)).coerceIn(0f, 1f)
+
     override fun onDraw(c: Canvas) {
         val u = unit
         c.save()
@@ -134,40 +142,44 @@ class LogoView(ctx: Context) : View(ctx) {
 
         if (shader == null) shader = LinearGradient(0f, 0f, wordWidth, 0f, colorA, colorB, Shader.TileMode.CLAMP)
         base.shader = shader
-        base.alpha = (215 + 40 * sin(t * 2f * PI.toFloat())).toInt().coerceIn(0, 255)   // breathing
-        c.drawPath(path, base)
+        for (p in letters) c.drawPath(p, base)
 
-        // traveling pulse along the strokes
-        val pos = t * total
-        val tail = 16f
-        val pm = PathMeasure(path, false)
-        var start = 0f
-        var idx = 0
-        while (true) {
-            val len = contourLen[idx]
-            if (pos <= start + len) {
-                val local = pos - start
-                seg.reset()
-                pm.getSegment((local - tail).coerceAtLeast(0f), local, seg, true)
-                glow.color = (pulseColor and 0x00FFFFFF) or 0x55000000
-                core.color = pulseColor
-                c.drawPath(seg, glow)
-                c.drawPath(seg, core)
-                break
+        // White pulse trimming along each letter, exactly like the widget.
+        core.color = pulseColor
+        for (i in letters.indices) {
+            val start = ramp(startFrom[i], startTo[i]) * letterTotals[i]
+            val end = ramp(endFrom[i], endTo[i]) * letterTotals[i]
+            if (end <= start) continue
+            val pm = PathMeasure(letters[i], false)
+            var offset = 0f
+            for (len in letterContours[i]) {
+                val s = (start - offset).coerceIn(0f, len)
+                val e = (end - offset).coerceIn(0f, len)
+                if (e > s) {
+                    seg.reset()
+                    pm.getSegment(s, e, seg, true)
+                    c.drawPath(seg, core)
+                }
+                offset += len
+                if (!pm.nextContour()) break
             }
-            start += len
-            idx++
-            if (idx >= contourLen.size || !pm.nextContour()) break
         }
 
-        // heartbeat dot after the word
+        // Heartbeat dot and ring, 1400 ms, exactly like the widget.
         val beat = (t * 3f) % 1f
         val dx = wordWidth + 5f
         val dy = 18.5f
+        val ringScale = 0.3f + 2.9f * (1f - (1f - beat) * (1f - beat))
+        ring.color = (colorB and 0x00FFFFFF) or (((1f - beat) * 0.7f * 255).toInt() shl 24)
+        ring.strokeWidth = 1.2f * ringScale
+        c.drawCircle(dx, dy, 1.9f * ringScale, ring)
+        val dotScale = when {
+            beat < 0.2f -> 1f + 0.35f * (beat / 0.2f)
+            beat < 0.5f -> 1.35f - 0.35f * ((beat - 0.2f) / 0.3f)
+            else -> 1f
+        }
         dot.color = colorB
-        c.drawCircle(dx, dy, 1.9f + 0.5f * sin(beat * PI.toFloat()), dot)
-        ring.color = (colorB and 0x00FFFFFF) or (((1f - beat) * 150).toInt() shl 24)
-        c.drawCircle(dx, dy, 1.9f + 5f * beat, ring)
+        c.drawCircle(dx, dy, 1.9f * dotScale, dot)
 
         c.restore()
     }
