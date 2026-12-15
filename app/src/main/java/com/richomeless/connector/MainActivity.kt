@@ -7,12 +7,14 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputFilter
@@ -321,6 +323,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, 0)
         })
         root.addView(howCard)
+        root.addView(aboutFooter())
 
         // Bug (bottom-right): tap to copy logs; wiggles every 15 seconds
         root.addView(LinearLayout(this).apply {
@@ -360,6 +363,49 @@ class MainActivity : Activity() {
         setPadding(dp(20), dp(18), dp(20), dp(18))
         background = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(cCard) }
         layoutParams = LinearLayout.LayoutParams(-1, -2)
+    }
+
+    /** Credits + GitHub link, centered under the cards. */
+    private fun aboutFooter() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(28) }
+
+        addView(TextView(this@MainActivity).apply {
+            text = "GitHub \u00B7 richomeless/Connector \u2197"
+            textSize = 14f
+            setTextColor(onTonal)
+            setPadding(dp(20), dp(11), dp(20), dp(11))
+            isClickable = true
+            contentDescription = "Open Connector on GitHub"
+            val shape = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(tonal) }
+            background = RippleDrawable(
+                ColorStateList.valueOf((onTonal and 0x00FFFFFF) or 0x33000000), shape, null
+            )
+            layoutParams = LinearLayout.LayoutParams(-2, -2)
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/richomeless/Connector")))
+                } catch (_: Throwable) {
+                    Toast.makeText(this@MainActivity, "No browser found", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (_: Throwable) {
+            null
+        }
+        val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        addView(TextView(this@MainActivity).apply {
+            text = listOfNotNull(version?.let { "Connector v$it" }, "\u00A9 $year richomeless")
+                .joinToString("  \u00B7  ")
+            textSize = 12.5f
+            setTextColor(cSub)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        })
     }
 
     private fun button(label: String, fill: Int, fg: Int, onClick: () -> Unit) = Button(this).apply {
