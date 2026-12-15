@@ -58,7 +58,11 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
                     "createPackageContextAsUser",
                     String::class.java, Int::class.javaPrimitiveType, UserHandle::class.java
                 )
-                val ctx = m.invoke(context, "android", 0, UserHandle.of(user)) as Context
+                // UserHandle.of is a hidden API too; reach it reflectively.
+                val handle = UserHandle::class.java
+                    .getMethod("of", Int::class.javaPrimitiveType)
+                    .invoke(null, user)
+                val ctx = m.invoke(context, "android", 0, handle) as Context
                 candidates.add(UserResolver(ctx.contentResolver, user, false))
             } catch (_: Throwable) {
             }
