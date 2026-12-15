@@ -23,9 +23,9 @@ class MainActivity : Activity() {
 
     // Material You palette from the system's dynamic colors
     private val bg get() = getColor(if (night) android.R.color.system_neutral1_900 else android.R.color.system_neutral1_10)
-    private val card get() = getColor(if (night) android.R.color.system_neutral2_800 else android.R.color.system_accent2_100)
-    private val text get() = getColor(if (night) android.R.color.system_neutral1_100 else android.R.color.system_neutral1_900)
-    private val subText get() = getColor(if (night) android.R.color.system_neutral2_300 else android.R.color.system_neutral2_700)
+    private val cCard get() = getColor(if (night) android.R.color.system_neutral2_800 else android.R.color.system_accent2_100)
+    private val cText get() = getColor(if (night) android.R.color.system_neutral1_100 else android.R.color.system_neutral1_900)
+    private val cSub get() = getColor(if (night) android.R.color.system_neutral2_300 else android.R.color.system_neutral2_700)
     private val primary get() = getColor(if (night) android.R.color.system_accent1_200 else android.R.color.system_accent1_600)
     private val onPrimary get() = getColor(if (night) android.R.color.system_accent1_900 else android.R.color.system_accent1_0)
     private val tonal get() = getColor(if (night) android.R.color.system_accent2_700 else android.R.color.system_accent2_200)
@@ -56,18 +56,18 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             this.text = "Connector"
             textSize = 34f
-            setTextColor(text)
+            setTextColor(cText)
         })
         root.addView(TextView(this).apply {
             this.text = "Main profile \u2194 Secure Folder"
             textSize = 15f
-            setTextColor(subText)
+            setTextColor(cSub)
             setPadding(0, dp(2), 0, dp(20))
         })
 
         // Status card
         val statusCard = card()
-        statusText = TextView(this).apply { textSize = 17f; setTextColor(text) }
+        statusText = TextView(this).apply { textSize = 17f; setTextColor(cText) }
         grantBtn = button("Grant Shizuku access", tonal, onTonal) {
             try { Shizuku.requestPermission(1) } catch (_: Throwable) {}
         }
@@ -85,12 +85,12 @@ class MainActivity : Activity() {
         howCard.addView(TextView(this).apply {
             this.text = "How it works"
             textSize = 15f
-            setTextColor(text)
+            setTextColor(cText)
         })
         howCard.addView(TextView(this).apply {
             this.text = "Send: share any file to Connector.\n\nReceive: save the file in the Secure Folder's Download, then tap Pull here or use the \"Pull from Vault\" Quick Settings tile."
             textSize = 14f
-            setTextColor(subText)
+            setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
         })
         root.addView(howCard)
@@ -100,11 +100,11 @@ class MainActivity : Activity() {
         resCard.addView(TextView(this).apply {
             this.text = "Last result"
             textSize = 15f
-            setTextColor(text)
+            setTextColor(cText)
         })
         resultText = TextView(this).apply {
             textSize = 14f
-            setTextColor(subText)
+            setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
             setTextIsSelectable(true)
         }
@@ -125,7 +125,7 @@ class MainActivity : Activity() {
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(20), dp(18), dp(20), dp(18))
-        background = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(card) }
+        background = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(cCard) }
         layoutParams = LinearLayout.LayoutParams(-1, -2)
     }
 
@@ -144,7 +144,7 @@ class MainActivity : Activity() {
     private fun refresh() {
         val ready = Bridge.ready()
         statusText.text = if (ready) "\u25CF  Shizuku ready" else "\u25CF  Shizuku not running or not granted"
-        statusText.setTextColor(if (ready) text else 0xFFB3261E.toInt())
+        statusText.setTextColor(if (ready) cText else 0xFFB3261E.toInt())
         grantBtn.visibility = if (ready) View.GONE else View.VISIBLE
         resultText.text = Bridge.lastResult(this).ifEmpty { "Nothing yet" }
     }
