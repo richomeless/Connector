@@ -64,7 +64,8 @@ object Bridge {
 
     /** Receives every command / step as it runs, for the animated result view. */
     @Volatile var onLine: ((String) -> Unit)? = null
-    private fun emit(s: String) { try { onLine?.invoke(s) } catch (_: Throwable) {} }
+    // Synchronized: the parallel before-query emits from its own thread.
+    private fun emit(s: String) { synchronized(this) { try { onLine?.invoke(s) } catch (_: Throwable) {} } }
 
     private val trace = StringBuilder()
     private fun t(s: String) { trace.append("  ").append(s).append('\n') }
@@ -134,6 +135,53 @@ object Bridge {
         return Regex("_id=(\\d+)").findAll(o.out).mapNotNull { it.groupValues[1].toLongOrNull() }.take(n).toList()
     }
 
+    /** One MediaStore row with everything a transfer needs, from a single query. */
+    private class Row(val id: Long, val name: String?, val mime: String?)
+
+    /**
+     * Newest N rows with id, name and mime in ONE shell process, instead of a
+     * separate query per column per file (each `content` call boots a JVM).
+     * Rows whose name/mime fail to parse keep nulls and fall back to [column].
+     */
+    private fun newestRows(user: String, where: String, n: Int): List<Row> {
+        val o = content(
+            "query", "--user", user, "--uri", FILES,
+            "--projection", "_id:_display_name:mime_type",
+            "--where", where, "--sort", "_id DESC"
+        )
+        val rowRe = Regex("""_id=(\d+), _display_name=(.*), mime_type=([^,]*)$""")
+        val idRe = Regex("""_id=(\d+)""")
+        val rows = ArrayList<Row>()
+        for (line in o.out.lineSequence()) {
+            val m = rowRe.find(line)
+            if (m != null) {
+                val mime = m.groupValues[3].trim()
+                rows.add(Row(m.groupValues[1].toLong(), m.groupValues[2],
+                    if (mime.isEmpty() || mime == "NULL") null else mime))
+            } else {
+                val id = idRe.find(line)?.groupValues?.get(1)?.toLongOrNull() ?: continue
+                rows.add(Row(id, null, null))
+            }
+            if (rows.size >= n) break
+        }
+        return rows
+    }
+
+    /**
+     * Newest row id in the OTHER profile across both transfer folders, fetched
+     * on a side thread so it overlaps the source query instead of adding its
+     * own serial shell process. A row created afterwards in either folder has
+     * a larger id, so this is a safe "before" marker for insert detection.
+     */
+    private fun startBeforeQuery(): java.util.concurrent.FutureTask<Long> {
+        val dst = other
+        val task = java.util.concurrent.FutureTask {
+            newestId(dst, "relative_path IN ('Download/','Pictures/Screenshots/')") ?: 0L
+        }
+        Thread(task).start()
+        return task
+    }
+
     private fun column(user: String, id: Long, col: String): String? {
         val o = content(
             "query", "--user", user, "--uri", FILES,
@@ -161,8 +209,15 @@ object Bridge {
         if (firstError.isEmpty()) Result(true, "Moved ${done.size} file(s) $where", done)
         else Result(false, "Moved ${done.size}/$total. $firstError", done)
 
-    /** Create a row in the OTHER profile (selected folder) and stream [source] into it. */
-    private fun sendToOther(name: String, mime: String, source: InputStream?): Result {
+    /**
+     * Create a row in the OTHER profile (selected folder) and stream [source] into it.
+     * [beforeFuture], when given, already fetched the pre-insert newest id in
+     * parallel; the insert attempt that worked last time is tried first.
+     */
+    private fun sendToOther(
+        ctx: Context, name: String, mime: String, source: InputStream?,
+        beforeFuture: java.util.concurrent.FutureTask<Long>? = null
+    ): Result {
         val dst = other
         if (source == null) return Result(false, "Cannot open source: $name")
         emit("# $name  ($mime)")
@@ -171,15 +226,24 @@ object Bridge {
         val toShots = folder == Folder.SCREENSHOTS && mime.startsWith("image/")
         val rel = if (toShots) Folder.SCREENSHOTS.dstRel else Folder.DOWNLOAD.dstRel
         val anyWhere = "relative_path='$rel'"
-        val before = newestId(dst, anyWhere) ?: 0L
+        val before = try { beforeFuture?.get() } catch (_: Throwable) { null }
+            ?: newestId(dst, anyWhere) ?: 0L
 
         var rowId: Long? = null
         var rowUri = ""
         val errors = StringBuilder()
-        val attempts = if (toShots) listOf(IMAGES to mime, FILES to mime) else listOf(
+        val allAttempts = if (toShots) listOf(IMAGES to mime, FILES to mime) else listOf(
             DOWNLOADS to mime, DOWNLOADS to "application/octet-stream",
             FILES to mime, FILES to "application/octet-stream"
         )
+        // Each failed attempt costs two shell processes; start with the one
+        // that succeeded last time for this folder kind.
+        val cacheKey = if (toShots) "insert_shots" else "insert_download"
+        fun attemptTag(collection: String, m: String) =
+            collection + "|" + if (m == "application/octet-stream") "octet" else "mime"
+        val cached = prefs(ctx).getString(cacheKey, null)
+        val attempts = if (cached == null) allAttempts
+            else allAttempts.sortedByDescending { (c, m) -> attemptTag(c, m) == cached }
         for ((collection, m) in attempts) {
             val o = content(
                 "insert", "--user", dst, "--uri", collection,
@@ -189,7 +253,11 @@ object Bridge {
             )
             val id = newestId(dst, anyWhere)
             t("insert $collection mime=$m -> id=$id (before=$before) err=${short(o.err)} out=${short(o.out)}")
-            if (id != null && id > before) { rowId = id; rowUri = collection; break }
+            if (id != null && id > before) {
+                rowId = id; rowUri = collection
+                prefs(ctx).edit().putString(cacheKey, attemptTag(collection, m)).apply()
+                break
+            }
             errors.append(short(o.err + " " + o.out)).append(" // ")
         }
         if (rowId == null) return Result(false, "Insert failed for $name in user $dst: $errors")
@@ -226,9 +294,10 @@ object Bridge {
     /** Share intent: a content Uri from the sharing app -> other profile. */
     fun push(ctx: Context, uri: Uri): Result {
         folder = currentFolder(ctx)
+        val beforeFuture = startBeforeQuery()
         return rec(ctx, try {
             val (name, mime) = describe(ctx, uri)
-            sendToOther(name, mime, ctx.contentResolver.openInputStream(uri))
+            sendToOther(ctx, name, mime, ctx.contentResolver.openInputStream(uri), beforeFuture)
         } catch (e: Throwable) {
             Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
         })
@@ -238,31 +307,37 @@ object Bridge {
     fun pushNewest(ctx: Context): Result {
         folder = currentFolder(ctx)
         val n = getCount(ctx)
-        return rec(ctx, try { doPushMany(n) } catch (e: Throwable) {
+        return rec(ctx, try { doPushMany(ctx, n) } catch (e: Throwable) {
             Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
         })
     }
 
-    private fun doPushMany(n: Int): Result {
-        val ids = newestIds(me, pullWhere(), n)
-        if (ids.isEmpty()) return Result(false, "No files in this profile's ${folder.label}")
+    private fun doPushMany(ctx: Context, n: Int): Result {
+        val beforeFuture = startBeforeQuery()   // overlaps the source query below
+        val rows = newestRows(me, pullWhere(), n)
+        if (rows.isEmpty()) return Result(false, "No files in this profile's ${folder.label}")
         val done = ArrayList<String>()
         var firstError = ""
-        for (id in ids.reversed()) {          // oldest of the N first, so the order is kept
-            val r = pushOne(id)
+        var first = true
+        for (row in rows.reversed()) {          // oldest of the N first, so the order is kept
+            val r = pushOne(ctx, row, if (first) beforeFuture else null)
+            first = false
             if (r.ok) done.addAll(r.names) else if (firstError.isEmpty()) firstError = r.message
         }
-        return summary(done, ids.size, firstError, "-> $otherLabel ${folder.label}")
+        return summary(done, rows.size, firstError, "-> $otherLabel ${folder.label}")
     }
 
-    private fun pushOne(id: Long): Result {
-        val name = column(me, id, "_display_name") ?: "file_$id"
-        val mime = column(me, id, "mime_type") ?: "application/octet-stream"
-        val sp = newProcess(arrayOf("content", "read", "--user", me, "--uri", "$FILES/$id"))
+    private fun pushOne(
+        ctx: Context, row: Row,
+        beforeFuture: java.util.concurrent.FutureTask<Long>? = null
+    ): Result {
+        val name = row.name ?: column(me, row.id, "_display_name") ?: "file_${row.id}"
+        val mime = row.mime ?: column(me, row.id, "mime_type") ?: "application/octet-stream"
+        val sp = newProcess(arrayOf("content", "read", "--user", me, "--uri", "$FILES/${row.id}"))
         val se = Thread { try { sp.errorStream.readBytes() } catch (_: Throwable) {} }.also { it.start() }
-        val r = sendToOther(name, mime, sp.inputStream)
+        val r = sendToOther(ctx, name, mime, sp.inputStream, beforeFuture)
         sp.waitFor(); se.join()
-        if (r.ok) content("delete", "--user", me, "--uri", "$FILES/$id")
+        if (r.ok) content("delete", "--user", me, "--uri", "$FILES/${row.id}")
         return r
     }
 
@@ -276,21 +351,22 @@ object Bridge {
     }
 
     private fun doPullMany(ctx: Context, n: Int): Result {
-        val ids = newestIds(other, pullWhere(), n)
-        if (ids.isEmpty()) return Result(false, "No files in $otherLabel ${folder.label}")
+        val rows = newestRows(other, pullWhere(), n)
+        if (rows.isEmpty()) return Result(false, "No files in $otherLabel ${folder.label}")
         val done = ArrayList<String>()
         var firstError = ""
-        for (id in ids.reversed()) {
-            val r = pullOne(ctx, id)
+        for (row in rows.reversed()) {
+            val r = pullOne(ctx, row)
             if (r.ok) done.addAll(r.names) else if (firstError.isEmpty()) firstError = r.message
         }
-        return summary(done, ids.size, firstError, "<- $otherLabel ${folder.label}")
+        return summary(done, rows.size, firstError, "<- $otherLabel ${folder.label}")
     }
 
-    private fun pullOne(ctx: Context, id: Long): Result {
+    private fun pullOne(ctx: Context, row: Row): Result {
         val src = other
-        val name = column(src, id, "_display_name") ?: "file_$id"
-        val mime = column(src, id, "mime_type") ?: "application/octet-stream"
+        val id = row.id
+        val name = row.name ?: column(src, id, "_display_name") ?: "file_$id"
+        val mime = row.mime ?: column(src, id, "mime_type") ?: "application/octet-stream"
         t("pull from user $src id=$id name=$name mime=$mime")
         emit("# $name  ($mime)")
 
