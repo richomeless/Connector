@@ -59,7 +59,7 @@ class MainActivity : Activity() {
             setTextColor(cText)
         })
         root.addView(TextView(this).apply {
-            this.text = "Main profile \u2194 Secure Folder"
+            this.text = "This profile: ${Bridge.meLabel}  \u2194  ${Bridge.otherLabel}"
             textSize = 15f
             setTextColor(cSub)
             setPadding(0, dp(2), 0, dp(20))
@@ -75,9 +75,12 @@ class MainActivity : Activity() {
         statusCard.addView(grantBtn)
         root.addView(statusCard)
 
-        // Pull
-        root.addView(button("Pull from Secure Folder", primary, onPrimary) { doPull() }.also {
-            (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16)
+        // Actions
+        root.addView(button("Pull newest from ${Bridge.otherLabel}", primary, onPrimary) {
+            runAction("Pulling...") { Bridge.pull(it) }
+        }.also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
+        root.addView(button("Send newest to ${Bridge.otherLabel}", tonal, onTonal) {
+            runAction("Sending...") { Bridge.pushNewest(it) }
         })
 
         // How it works
@@ -88,7 +91,7 @@ class MainActivity : Activity() {
             setTextColor(cText)
         })
         howCard.addView(TextView(this).apply {
-            this.text = "Send: share any file to Connector.\n\nReceive: save the file in the Secure Folder's Download, then tap Pull here or use the \"Pull from Vault\" Quick Settings tile."
+            this.text = "Send: share any file to Connector, or tap \"Send newest\".\n\nReceive: tap \"Pull newest\" or use the Quick Settings tile. Install Connector in both profiles to use it from either side."
             textSize = 14f
             setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
@@ -149,12 +152,12 @@ class MainActivity : Activity() {
         resultText.text = Bridge.lastResult(this).ifEmpty { "Nothing yet" }
     }
 
-    private fun doPull() {
+    private fun runAction(label: String, action: (android.content.Context) -> Bridge.Result) {
         if (!Bridge.ready()) { resultText.text = "Grant Shizuku access first"; return }
-        resultText.text = "Pulling..."
+        resultText.text = label
         val app = applicationContext
         Thread {
-            Bridge.pull(app)
+            action(app)
             runOnUiThread { resultText.text = Bridge.lastResult(app) }
         }.start()
     }

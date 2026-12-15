@@ -39,7 +39,7 @@ class ShareActivity : Activity() {
             }
             runOnUiThread {
                 toast(
-                    if (ok == uris.size) "Sent $ok file(s) to Secure Folder Download"
+                    if (ok == uris.size) "Sent $ok file(s) to the other profile"
                     else "Sent $ok/${uris.size}. $lastError"
                 )
                 finish()

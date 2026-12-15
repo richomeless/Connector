@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Connector</string>
-    <string name="tile_label">Pull from Vault</string>
+    <string name="tile_label">Pull from other profile</string>
 </resources>
