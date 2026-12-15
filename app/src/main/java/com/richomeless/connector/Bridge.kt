@@ -205,6 +205,35 @@ object Bridge {
         }.start()
     }
 
+    /**
+     * Install an APK silently through the Shizuku shell (`pm install`),
+     * streaming the bytes over stdin so the shell never needs file access
+     * to the app's cache. Returns null on success, or the pm error line.
+     * Updating our own package kills this process at commit time, after
+     * all bytes are sent, which is fine.
+     */
+    fun installApk(file: java.io.File): String? {
+        if (!ready()) return "Shizuku is not ready"
+        return try {
+            val p = newProcess(
+                arrayOf("pm", "install", "-r", "--user", "0", "-S", file.length().toString()),
+                quiet = true
+            )
+            var err = ""
+            val th = Thread {
+                err = try { p.errorStream.readBytes().toString(Charsets.UTF_8) } catch (_: Throwable) { "" }
+            }.also { it.start() }
+            file.inputStream().use { input -> p.outputStream.use { input.copyTo(it) } }
+            val out = p.inputStream.readBytes().toString(Charsets.UTF_8)
+            p.waitFor()
+            th.join()
+            if (out.contains("Success")) null
+            else short(out + " " + err).ifEmpty { "pm install failed" }
+        } catch (e: Throwable) {
+            "${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
     private fun content(vararg args: String): Out {
         val p = newProcess(arrayOf("content", *args))
         var err = ""

@@ -1,14 +1,8 @@
 package com.richomeless.connector
 
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageInstaller
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
-import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -16,9 +10,9 @@ import java.net.URL
 
 /**
  * In-app updates from GitHub Releases: check the latest release, download its
- * APK, and hand it to the system PackageInstaller. This is the app's only
- * use of the internet, and it only runs when the user taps the button.
- * Installing needs the per-app "install unknown apps" grant, asked for once.
+ * APK, and install it silently through Shizuku (`pm install` in the shell),
+ * so no install permission or system confirmation is needed. This is the
+ * app's only use of the internet, and it only runs when the user taps.
  */
 object Updater {
 
@@ -68,23 +62,6 @@ object Updater {
     }
 
     private fun install(ctx: Context, url: String, setLabel: (String) -> Unit) {
-        if (!ctx.packageManager.canRequestPackageInstalls()) {
-            Toast.makeText(
-                ctx,
-                "Allow Connector to install updates, then tap again",
-                Toast.LENGTH_LONG
-            ).show()
-            try {
-                ctx.startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${ctx.packageName}")
-                    )
-                )
-            } catch (_: Throwable) {
-            }
-            return
-        }
         busy = true
         setLabel("Downloading $pendingTag\u2026")
         Thread {
@@ -93,10 +70,17 @@ object Updater {
                 download(url, file) { pct ->
                     main.post { setLabel("Downloading $pendingTag\u2026 $pct%") }
                 }
-                installApk(ctx, file)
+                main.post { setLabel("Installing $pendingTag\u2026") }
+                val error = Bridge.installApk(file)
                 main.post {
                     busy = false
-                    setLabel("Installing $pendingTag\u2026")
+                    if (error == null) {
+                        pendingTag = null
+                        pendingUrl = null
+                        setLabel("Updated \u2713")
+                    } else {
+                        setLabel("Install failed: ${error.take(60)} \u2014 tap to retry")
+                    }
                 }
             } catch (e: Throwable) {
                 main.post {
@@ -105,28 +89,6 @@ object Updater {
                 }
             }
         }.start()
-    }
-
-    private fun installApk(ctx: Context, file: File) {
-        val installer = ctx.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(
-            PackageInstaller.SessionParams.MODE_FULL_INSTALL
-        ).apply { setAppPackageName(ctx.packageName) }
-        val session = installer.openSession(installer.createSession(params))
-        session.use { s ->
-            file.inputStream().use { input ->
-                s.openWrite("connector", 0, file.length()).use { out ->
-                    input.copyTo(out)
-                    s.fsync(out)
-                }
-            }
-            val intent = Intent(ctx, InstallReceiver::class.java)
-            val pending = PendingIntent.getBroadcast(
-                ctx, 0, intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            )
-            s.commit(pending.intentSender)
-        }
     }
 
     /**
