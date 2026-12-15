@@ -44,7 +44,7 @@
 ## 🚀 كيف تستخدمه؟
 
 1. **نزّل آخر إصدار** من صفحة [**Releases**](https://github.com/richomeless/Connector/releases/latest) وثبّت الـ APK.
-2. **شغّل [Shizuku](https://shizuku.rikka.app/)** على جهازك (مرة وحدة بعد كل إعادة تشغيل، أو تلقائيًا إذا جهازك بيدعم).
+2. **ثبّت [Shizuku](https://shizuku.rikka.app/)** على جهازك وشغّله.
 3. افتح **Connector** واضغط **Grant Shizuku access** ووافق.
 4. اختر **المجلد** (Download / Screenshots) و**عدد الملفات** بأزرار `−` و `+` — والضغط المطوّل بيكرّر بسرعة مريحة.
 5. اضغط **To** للإرسال للجهة التانية، أو **From** للجلب منها. خلصت! 🎉
