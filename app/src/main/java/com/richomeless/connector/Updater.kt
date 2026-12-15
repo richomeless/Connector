@@ -42,17 +42,7 @@ object Updater {
         setLabel("Checking\u2026")
         Thread {
             try {
-                val json = JSONObject(get(LATEST))
-                val tag = json.getString("tag_name")
-                var apk: String? = null
-                val assets = json.getJSONArray("assets")
-                for (i in 0 until assets.length()) {
-                    val a = assets.getJSONObject(i)
-                    if (a.getString("name").endsWith(".apk")) {
-                        apk = a.getString("browser_download_url")
-                        break
-                    }
-                }
+                val (tag, apk) = latestRelease()
                 val current = ctx.packageManager
                     .getPackageInfo(ctx.packageName, 0).versionName ?: "0"
                 main.post {
@@ -70,7 +60,8 @@ object Updater {
             } catch (e: Throwable) {
                 main.post {
                     busy = false
-                    setLabel("Check failed \u2014 tap to retry")
+                    val why = e.message?.take(60) ?: e.javaClass.simpleName
+                    setLabel("Check failed: $why \u2014 tap to retry")
                 }
             }
         }.start()
@@ -138,12 +129,51 @@ object Updater {
         }
     }
 
+    /**
+     * Latest tag + APK URL. Tries the GitHub API first; if that is refused
+     * (rate limit, blocked, …) falls back to the /releases/latest redirect,
+     * which needs no API quota.
+     */
+    private fun latestRelease(): Pair<String, String?> {
+        try {
+            val json = JSONObject(get(LATEST))
+            val tag = json.getString("tag_name")
+            var apk: String? = null
+            val assets = json.getJSONArray("assets")
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                if (a.getString("name").endsWith(".apk")) {
+                    apk = a.getString("browser_download_url")
+                    break
+                }
+            }
+            return tag to apk
+        } catch (apiError: Throwable) {
+            val conn = URL("https://github.com/richomeless/Connector/releases/latest")
+                .openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", "Connector")
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 15_000
+            val location = conn.getHeaderField("Location")
+                ?: throw apiError
+            val tag = location.substringAfterLast("/tag/").substringBefore('?')
+            if (tag.isEmpty() || tag == location) throw apiError
+            val apk = "https://github.com/richomeless/Connector/releases/download/" +
+                "$tag/Connector-$tag.apk"
+            return tag to apk
+        }
+    }
+
     private fun get(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.setRequestProperty("User-Agent", "Connector")
         conn.setRequestProperty("Accept", "application/vnd.github+json")
         conn.connectTimeout = 15_000
         conn.readTimeout = 15_000
+        if (conn.responseCode != 200) {
+            throw IllegalStateException("HTTP ${conn.responseCode} from GitHub")
+        }
         return conn.inputStream.bufferedReader().use { it.readText() }
     }
 
