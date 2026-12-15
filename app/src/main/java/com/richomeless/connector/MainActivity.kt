@@ -1,5 +1,8 @@
 package com.richomeless.connector
 
+import android.animation.ArgbEvaluator
+import android.animation.TimeInterpolator
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,18 +13,28 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
+import android.text.Editable
+import android.text.InputFilter
+import android.text.InputType
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -31,12 +44,15 @@ import rikka.shizuku.Shizuku
 import kotlin.math.abs
 import kotlin.math.exp
 
+/** A colored range inside one line (start inclusive, end exclusive). */
+class Seg(val start: Int, val end: Int, val color: Int)
+
 /**
  * Types colored lines into [tv] character by character (one batch per display frame) while
  * [box] smoothly unfolds to the text height, so the result list drops open instead of jumping.
  */
 class Typer(private val tv: TextView, private val box: View) : Choreographer.FrameCallback {
-    private class Line(val text: String, val color: Int?)
+    private class Line(val text: String, val color: Int?, val segs: List<Seg>)
 
     private val queue = java.util.ArrayDeque<Line>()
     private val sb = SpannableStringBuilder()
@@ -44,6 +60,7 @@ class Typer(private val tv: TextView, private val box: View) : Choreographer.Fra
     private var pos = 0
     private var curStart = 0
     private var span: ForegroundColorSpan? = null
+    private var segSpans: Array<ForegroundColorSpan?> = arrayOfNulls(0)
     private var running = false
     private var lastNs = 0L
     private var h = -1f
@@ -54,8 +71,8 @@ class Typer(private val tv: TextView, private val box: View) : Choreographer.Fra
         start()
     }
 
-    fun enqueue(text: String, color: Int? = null) {
-        queue.add(Line(text, color))
+    fun enqueue(text: String, color: Int? = null, segs: List<Seg> = emptyList()) {
+        queue.add(Line(text, color, segs))
         start()
     }
 
@@ -70,6 +87,7 @@ class Typer(private val tv: TextView, private val box: View) : Choreographer.Fra
     override fun doFrame(frameTimeNanos: Long) {
         val dt = if (lastNs == 0L) 1f / 60f else ((frameTimeNanos - lastNs) / 1e9f).coerceAtMost(0.05f)
         lastNs = frameTimeNanos
+        val flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
 
         // 1) typing: speed grows with the backlog so long output never lags behind
         var backlog = 0
@@ -81,10 +99,18 @@ class Typer(private val tv: TextView, private val box: View) : Choreographer.Fra
                 val l = queue.poll() ?: break
                 cur = l; pos = 0; curStart = sb.length
                 span = l.color?.let { ForegroundColorSpan(it) }
+                segSpans = arrayOfNulls(l.segs.size)
             }
             val c = cur!!
             sb.append(c.text[pos]); pos++; n--
-            span?.let { sb.setSpan(it, curStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+            span?.let { sb.setSpan(it, curStart, sb.length, flags) }
+            for (i in c.segs.indices) {
+                val s = c.segs[i]
+                if (pos > s.start) {
+                    val sp = segSpans[i] ?: ForegroundColorSpan(s.color).also { segSpans[i] = it }
+                    sb.setSpan(sp, curStart + s.start, curStart + minOf(pos, s.end), flags)
+                }
+            }
             if (pos >= c.text.length) { sb.append('\n'); cur = null; span = null }
         }
         if (sb.length > 6000) {
@@ -153,6 +179,17 @@ class MainActivity : Activity() {
     private var barsHidden = false
     private var busy = false
 
+    // counter (minus / number / plus) and folder toggle
+    private lateinit var minusBtn: TextView
+    private lateinit var plusBtn: TextView
+    private lateinit var numberField: EditText
+    private lateinit var toggleBox: FrameLayout
+    private lateinit var toggleLabel: TextView
+    private lateinit var toggleBg: GradientDrawable
+    private var weightAnim: ValueAnimator? = null
+    private val sideW = 1f
+    private val midW = 1.3f
+
     private val permListener =
         Shizuku.OnRequestPermissionResultListener { _, _ -> runOnUiThread { refresh() } }
 
@@ -201,9 +238,9 @@ class MainActivity : Activity() {
             val s0 = Bridge.meStorage
             val s1 = Bridge.otherStorage
             val sp = SpannableString("$s0  \u2194  $s1")
-            sp.setSpan(ForegroundColorSpan(colorOf(s0)), 0, s0.length, 0)
+            sp.setSpan(ForegroundColorSpan(storageColor(s0)), 0, s0.length, 0)
             sp.setSpan(ForegroundColorSpan(cSub), s0.length, s0.length + 5, 0)
-            sp.setSpan(ForegroundColorSpan(colorOf(s1)), s0.length + 5, sp.length, 0)
+            sp.setSpan(ForegroundColorSpan(storageColor(s1)), s0.length + 5, sp.length, 0)
             this.text = sp
             textSize = 15f
             typeface = Typeface.MONOSPACE
@@ -228,14 +265,19 @@ class MainActivity : Activity() {
             runAction("To ${Bridge.otherName}") { Bridge.pushNewest(it) }
         })
 
-        // Transfer folder selector
+        // Counter (how many newest files) + folder toggle
         root.addView(TextView(this).apply {
-            this.text = "Transfer folder"
+            this.text = "Files to move  \u00B7  Folder"
             textSize = 13f
             setTextColor(cSub)
             setPadding(dp(4), dp(16), 0, dp(6))
         })
-        root.addView(folderRow())
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, dp(52))
+            addView(counterGroup())
+            addView(folderToggle())
+        })
 
         // Live result: typewriter text inside a box that unfolds smoothly
         val resCard = card().also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) }
@@ -268,16 +310,16 @@ class MainActivity : Activity() {
             setTextColor(cText)
         })
         howCard.addView(TextView(this).apply {
-            this.text = "To: share any file to Connector, or tap \"To\" to move the newest file in Download.\n\nFrom: tap \"From\" (or use the widget / Quick Settings tile) to move the newest file from the other profile's Download."
+            this.text = "To: share any file to Connector, or tap \"To\" to move the newest files of the selected folder.\n\nFrom: tap \"From\" (or use the widget / Quick Settings tile) to move the newest files from the other profile.\n\nThe number sets how many of the newest files move each time."
             textSize = 14f
             setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
         })
         root.addView(howCard)
 
-        // Bug (bottom-left): tap to copy logs; wiggles every 15 seconds
+        // Bug (bottom-right): tap to copy logs; wiggles every 15 seconds
         root.addView(LinearLayout(this).apply {
-            gravity = Gravity.START
+            gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
             addView(BugView(this@MainActivity).apply {
                 tint = cSub
@@ -327,49 +369,193 @@ class MainActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
-    private fun colorOf(storage: String): Int = if (storage.endsWith("/0")) c0 else c10
+    // ---------------------------------------------------------------- counter: [ - ][ N ][ + ]
 
-    /** Colors a command line by the profile it touches (0 teal, 10 violet). */
-    private fun lineColor(line: String): Int? {
-        val mm = Regex("--user\\s+(\\d+)|/emulated/(\\d+)").find(line)
-            ?: return if (line.startsWith("#")) cText else null
-        val id = mm.groupValues[1].ifEmpty { mm.groupValues[2] }
-        return when (id) { "0" -> c0; "10" -> c10; else -> null }
+    private fun segBg(fill: Int, tl: Float, tr: Float, br: Float, bl: Float) = GradientDrawable().apply {
+        cornerRadii = floatArrayOf(tl, tl, tr, tr, br, br, bl, bl)
+        setColor(fill)
     }
 
-    private val chips = LinkedHashMap<Folder, TextView>()
-
-    private fun styleChip(tv: TextView, selected: Boolean) {
-        val fill = if (selected) primary else tonal
-        tv.setTextColor(if (selected) onPrimary else onTonal)
-        tv.background = RippleDrawable(
-            ColorStateList.valueOf(0x22000000),
-            GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(fill) }, null
-        )
-    }
-
-    private fun folderRow(): View {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val current = Bridge.currentFolder(this)
-        for (f in Folder.values()) {
-            val tv = TextView(this).apply {
-                this.text = f.label
-                textSize = 15f
-                gravity = Gravity.CENTER
-                isClickable = true
-                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-                    if (f.ordinal > 0) marginStart = dp(8)
-                }
-                setOnClickListener {
-                    Bridge.selectFolder(this@MainActivity, f)
-                    chips.forEach { (k, v) -> styleChip(v, k == f) }
+    private fun animWeights(targets: Map<View, Float>, dur: Long, interp: TimeInterpolator) {
+        weightAnim?.cancel()
+        val starts = HashMap<View, Float>()
+        for (v in targets.keys) starts[v] = (v.layoutParams as LinearLayout.LayoutParams).weight
+        weightAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = dur
+            interpolator = interp
+            addUpdateListener { a ->
+                val f = a.animatedValue as Float
+                for ((v, to) in targets) {
+                    val from = starts[v] ?: to
+                    val lp = v.layoutParams as LinearLayout.LayoutParams
+                    lp.weight = (from + (to - from) * f).coerceAtLeast(0.2f)
+                    v.layoutParams = lp
                 }
             }
-            styleChip(tv, f == current)
-            chips[f] = tv
-            row.addView(tv)
+            start()
         }
-        return row
+    }
+
+    private fun sideButton(label: String, bgShape: GradientDrawable, step: Int): TextView =
+        TextView(this).apply {
+            this.text = label
+            textSize = 24f
+            gravity = Gravity.CENTER
+            isClickable = true
+            setTextColor(onTonal)
+            background = bgShape
+            layoutParams = LinearLayout.LayoutParams(0, -1, sideW)
+            // press: this button grows toward the number cell and squeezes it; release: spring back
+            setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN ->
+                        animWeights(mapOf(v to 1.7f, numberField to 0.85f), 150, DecelerateInterpolator())
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        animWeights(mapOf(v to sideW, numberField to midW), 420, OvershootInterpolator(3f))
+                        if (e.actionMasked == MotionEvent.ACTION_UP) Haptics.tick(this@MainActivity)
+                    }
+                }
+                false
+            }
+            setOnClickListener { stepCount(step) }
+        }
+
+    private fun counterGroup(): LinearLayout {
+        val o = dp(24).toFloat()
+        val i = dp(6).toFloat()
+        val group = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1.3f)
+        }
+        numberField = EditText(this).apply {
+            setText(Bridge.getCount(this@MainActivity).toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setSingleLine()
+            gravity = Gravity.CENTER
+            textSize = 20f
+            setTextColor(onPrimary)
+            background = segBg(primary, i, i, i, i)
+            setPadding(0, 0, 0, 0)
+            filters = arrayOf<InputFilter>(InputFilter.LengthFilter(2))
+            layoutParams = LinearLayout.LayoutParams(0, -1, midW).apply { marginStart = dp(3); marginEnd = dp(3) }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    val n = s?.toString()?.toIntOrNull() ?: return
+                    Bridge.setCount(this@MainActivity, n)
+                }
+            })
+            setOnEditorActionListener { v, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    v.clearFocus()
+                    getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
+                    true
+                } else false
+            }
+            setOnFocusChangeListener { _, has ->
+                if (!has) setText(Bridge.getCount(this@MainActivity).toString())
+            }
+        }
+        minusBtn = sideButton("\u2212", segBg(tonal, o, i, i, o), -1)
+        plusBtn = sideButton("+", segBg(tonal, i, o, o, i), +1)
+        group.addView(minusBtn)
+        group.addView(numberField)
+        group.addView(plusBtn)
+        return group
+    }
+
+    private fun stepCount(step: Int) {
+        val cur = numberField.text.toString().toIntOrNull() ?: Bridge.getCount(this)
+        val n = (cur + step).coerceIn(1, 99)
+        numberField.setText(n.toString())
+        numberField.setSelection(numberField.text.length)
+        Bridge.setCount(this, n)
+        numberField.animate().cancel()
+        numberField.animate().scaleX(1.18f).scaleY(1.18f).setDuration(90).withEndAction {
+            numberField.animate().scaleX(1f).scaleY(1f).setDuration(260)
+                .setInterpolator(OvershootInterpolator(3f)).start()
+        }.start()
+    }
+
+    // ---------------------------------------------------------------- folder toggle
+
+    private fun fillFor(f: Folder) = if (f == Folder.SCREENSHOTS) primary else tonal
+    private fun fgFor(f: Folder) = if (f == Folder.SCREENSHOTS) onPrimary else onTonal
+
+    private fun folderToggle(): View {
+        val f0 = Bridge.currentFolder(this)
+        toggleBg = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(fillFor(f0)) }
+        toggleLabel = TextView(this).apply {
+            this.text = f0.label
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(fgFor(f0))
+            layoutParams = FrameLayout.LayoutParams(-1, -1)
+        }
+        toggleBox = FrameLayout(this).apply {
+            background = toggleBg
+            isClickable = true
+            addView(toggleLabel)
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) }
+            // squeeze inward while pressed, spring back with overshoot on release
+            setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.86f).scaleY(0.86f)
+                        .setDuration(120).setInterpolator(DecelerateInterpolator()).start()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
+                        .setDuration(450).setInterpolator(OvershootInterpolator(4f)).start()
+                }
+                false
+            }
+            setOnClickListener { toggleFolder() }
+        }
+        return toggleBox
+    }
+
+    private fun toggleFolder() {
+        val cur = Bridge.currentFolder(this)
+        val next = if (cur == Folder.DOWNLOAD) Folder.SCREENSHOTS else Folder.DOWNLOAD
+        Bridge.selectFolder(this, next)
+        Haptics.blip(this)
+
+        ValueAnimator.ofObject(ArgbEvaluator(), fillFor(cur), fillFor(next)).apply {
+            duration = 280
+            addUpdateListener { toggleBg.setColor(it.animatedValue as Int) }
+            start()
+        }
+        ValueAnimator.ofObject(ArgbEvaluator(), fgFor(cur), fgFor(next)).apply {
+            duration = 280
+            addUpdateListener { toggleLabel.setTextColor(it.animatedValue as Int) }
+            start()
+        }
+        // label slides out upward and the new one rises in with a little overshoot
+        toggleLabel.animate().cancel()
+        toggleLabel.animate().alpha(0f).translationY(-dp(12).toFloat()).setDuration(100).withEndAction {
+            toggleLabel.text = next.label
+            toggleLabel.translationY = dp(12).toFloat()
+            toggleLabel.animate().alpha(1f).translationY(0f).setDuration(280)
+                .setInterpolator(OvershootInterpolator(2.5f)).start()
+        }.start()
+    }
+
+    // ---------------------------------------------------------------- result coloring
+
+    private fun userColor(id: String): Int? = when (id) { "0" -> c0; "10" -> c10; else -> null }
+    private fun storageColor(storage: String): Int = if (storage.endsWith("/0")) c0 else c10
+
+    /** Red "$" at the start of every command; only "--user N" and "/emulated/N" get the profile color. */
+    private fun segsFor(line: String): List<Seg> {
+        val out = ArrayList<Seg>()
+        if (line.startsWith("$")) out.add(Seg(0, 1, red))
+        for (m in Regex("--user\\s+(\\d+)").findAll(line)) {
+            userColor(m.groupValues[1])?.let { out.add(Seg(m.range.first, m.range.last + 1, it)) }
+        }
+        for (m in Regex("/emulated/(\\d+)").findAll(line)) {
+            userColor(m.groupValues[1])?.let { out.add(Seg(m.range.first, m.range.last + 1, it)) }
+        }
+        return out
     }
 
     private fun refresh() {
@@ -389,9 +575,11 @@ class MainActivity : Activity() {
             return
         }
         busy = true
-        typer.enqueue("# $label", cText)
+        typer.enqueue("# $label  x${Bridge.getCount(this)}  ${Bridge.currentFolder(this).label}", cText)
         Bridge.onLine = { line ->
-            runOnUiThread { typer.enqueue(line, lineColor(line)) }
+            runOnUiThread {
+                typer.enqueue(line, if (line.startsWith("#")) cText else null, segsFor(line))
+            }
         }
         val app = applicationContext
         Thread {
@@ -400,12 +588,9 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 Bridge.onLine = null
-                if (r.ok) {
-                    typer.enqueue("\u2713 Done", green)
-                    if (r.name.isNotEmpty()) typer.enqueue("\u2192 ${r.name}", amber)
-                } else {
-                    typer.enqueue("\u2717 ${r.message}", red)
-                }
+                if (r.ok) typer.enqueue("\u2713 Done", green)
+                else typer.enqueue("\u2717 ${r.message}", red)
+                for (n in r.names) typer.enqueue("\u2192 $n", amber)
                 Haptics.done(app, r.ok)
                 busy = false
             }

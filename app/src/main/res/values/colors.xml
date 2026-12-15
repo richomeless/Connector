@@ -6,4 +6,6 @@
     <color name="w_on_primary">@android:color/system_accent1_0</color>
     <color name="w_tonal">@android:color/system_accent2_200</color>
     <color name="w_on_tonal">@android:color/system_accent2_900</color>
+    <color name="logo_a">@android:color/system_accent1_600</color>
+    <color name="logo_b">@android:color/system_accent3_600</color>
 </resources>

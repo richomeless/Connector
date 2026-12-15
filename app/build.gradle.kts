@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val connectorBase = (project.findProperty("connectorBase") as String?) ?: "1.7"
+val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
+
 android {
     namespace = "com.richomeless.connector"
     compileSdk = 35
@@ -11,8 +14,8 @@ android {
         applicationId = "com.richomeless.connector"
         minSdk = 31
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 1000 + buildNumber
+        versionName = "$connectorBase.$buildNumber"
     }
 
     signingConfigs {

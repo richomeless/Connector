@@ -30,18 +30,24 @@ object Bridge {
     private const val DOWNLOADS = "content://media/external/downloads"
     private const val IMAGES = "content://media/external/images/media"
 
-    class Result(val ok: Boolean, val message: String, val name: String = "")
+    class Result(val ok: Boolean, val message: String, val names: List<String> = emptyList()) {
+        val name: String get() = names.firstOrNull() ?: ""
+    }
     private class Out(val out: String, val err: String)
 
     @Volatile private var folder = Folder.DOWNLOAD
 
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("log", Context.MODE_PRIVATE)
+
     fun currentFolder(ctx: Context): Folder = try {
-        Folder.valueOf(ctx.getSharedPreferences("log", Context.MODE_PRIVATE).getString("folder", "DOWNLOAD")!!)
+        Folder.valueOf(prefs(ctx).getString("folder", "DOWNLOAD")!!)
     } catch (_: Throwable) { Folder.DOWNLOAD }
 
-    fun selectFolder(ctx: Context, f: Folder) {
-        ctx.getSharedPreferences("log", Context.MODE_PRIVATE).edit().putString("folder", f.name).apply()
-    }
+    fun selectFolder(ctx: Context, f: Folder) { prefs(ctx).edit().putString("folder", f.name).apply() }
+
+    /** How many of the newest files each transfer moves (1..99). */
+    fun getCount(ctx: Context): Int = prefs(ctx).getInt("count", 1).coerceIn(1, 99)
+    fun setCount(ctx: Context, n: Int) { prefs(ctx).edit().putInt("count", n.coerceIn(1, 99)).apply() }
 
     private fun pullWhere() = "${folder.srcWhere} AND is_pending=0 AND is_trashed=0"
 
@@ -69,11 +75,10 @@ object Bridge {
         false
     }
 
-    fun lastResult(ctx: Context): String =
-        ctx.getSharedPreferences("log", Context.MODE_PRIVATE).getString("last", "") ?: ""
+    fun lastResult(ctx: Context): String = prefs(ctx).getString("last", "") ?: ""
 
     private fun rec(ctx: Context, r: Result): Result {
-        val sp = ctx.getSharedPreferences("log", Context.MODE_PRIVATE)
+        val sp = prefs(ctx)
         val line = (if (r.ok) "OK: " else "ERROR: ") + r.message
         val stamp = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         val entry = "[$stamp] $line\n$trace"
@@ -85,9 +90,10 @@ object Bridge {
 
     fun fullLog(ctx: Context): String {
         val ver = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Throwable) { "?" }
-        val hist = ctx.getSharedPreferences("log", Context.MODE_PRIVATE).getString("history", "") ?: ""
-        return "Connector $ver | profile $meId | folder ${currentFolder(ctx).label} | Android SDK ${android.os.Build.VERSION.SDK_INT} | " +
-            "${android.os.Build.MODEL} | Shizuku ready=${ready()}\n\n" + hist.ifEmpty { "(no log yet)" }
+        val hist = prefs(ctx).getString("history", "") ?: ""
+        return "Connector $ver | profile $meId | folder ${currentFolder(ctx).label} x${getCount(ctx)} | " +
+            "Android SDK ${android.os.Build.VERSION.SDK_INT} | ${android.os.Build.MODEL} | Shizuku ready=${ready()}\n\n" +
+            hist.ifEmpty { "(no log yet)" }
     }
 
     private fun newProcess(cmd: Array<String>): Process {
@@ -118,12 +124,14 @@ object Bridge {
 
     private fun short(s: String): String = s.trim().lines().take(3).joinToString(" | ").take(220)
 
-    private fun newestId(user: String, where: String): Long? {
+    private fun newestId(user: String, where: String): Long? = newestIds(user, where, 1).firstOrNull()
+
+    private fun newestIds(user: String, where: String, n: Int): List<Long> {
         val o = content(
             "query", "--user", user, "--uri", FILES,
             "--projection", "_id", "--where", where, "--sort", "_id DESC"
         )
-        return Regex("_id=(\\d+)").find(o.out)?.groupValues?.get(1)?.toLongOrNull()
+        return Regex("_id=(\\d+)").findAll(o.out).mapNotNull { it.groupValues[1].toLongOrNull() }.take(n).toList()
     }
 
     private fun column(user: String, id: Long, col: String): String? {
@@ -148,6 +156,10 @@ object Bridge {
             ?: "application/octet-stream"
         return n to mime
     }
+
+    private fun summary(done: List<String>, total: Int, firstError: String, where: String): Result =
+        if (firstError.isEmpty()) Result(true, "Moved ${done.size} file(s) $where", done)
+        else Result(false, "Moved ${done.size}/$total. $firstError", done)
 
     /** Create a row in the OTHER profile (selected folder) and stream [source] into it. */
     private fun sendToOther(name: String, mime: String, source: InputStream?): Result {
@@ -208,7 +220,7 @@ object Bridge {
                 "Write failed for $name (exit=$code, sent=$bytes, stored=$size) $copyError ${short(err)}"
             )
         }
-        return Result(true, "$name -> $otherLabel $rel ($bytes bytes)", name)
+        return Result(true, "$name -> $otherLabel $rel ($bytes bytes)", listOf(name))
     }
 
     /** Share intent: a content Uri from the sharing app -> other profile. */
@@ -222,16 +234,28 @@ object Bridge {
         })
     }
 
-    /** Button: newest file in THIS profile's selected folder -> other profile (moved). */
+    /** Newest N files of THIS profile's selected folder -> other profile (moved). */
     fun pushNewest(ctx: Context): Result {
         folder = currentFolder(ctx)
-        return rec(ctx, try { doPushNewest() } catch (e: Throwable) {
+        val n = getCount(ctx)
+        return rec(ctx, try { doPushMany(n) } catch (e: Throwable) {
             Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
         })
     }
 
-    private fun doPushNewest(): Result {
-        val id = newestId(me, pullWhere()) ?: return Result(false, "No files in this profile's ${folder.label}")
+    private fun doPushMany(n: Int): Result {
+        val ids = newestIds(me, pullWhere(), n)
+        if (ids.isEmpty()) return Result(false, "No files in this profile's ${folder.label}")
+        val done = ArrayList<String>()
+        var firstError = ""
+        for (id in ids.reversed()) {          // oldest of the N first, so the order is kept
+            val r = pushOne(id)
+            if (r.ok) done.addAll(r.names) else if (firstError.isEmpty()) firstError = r.message
+        }
+        return summary(done, ids.size, firstError, "-> $otherLabel ${folder.label}")
+    }
+
+    private fun pushOne(id: Long): Result {
         val name = column(me, id, "_display_name") ?: "file_$id"
         val mime = column(me, id, "mime_type") ?: "application/octet-stream"
         val sp = newProcess(arrayOf("content", "read", "--user", me, "--uri", "$FILES/$id"))
@@ -242,17 +266,29 @@ object Bridge {
         return r
     }
 
-    /** Newest file in the OTHER profile's selected folder -> this profile (moved). */
+    /** Newest N files of the OTHER profile's selected folder -> this profile (moved). */
     fun pull(ctx: Context): Result {
         folder = currentFolder(ctx)
-        return rec(ctx, try { doPull(ctx) } catch (e: Throwable) {
+        val n = getCount(ctx)
+        return rec(ctx, try { doPullMany(ctx, n) } catch (e: Throwable) {
             Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
         })
     }
 
-    private fun doPull(ctx: Context): Result {
+    private fun doPullMany(ctx: Context, n: Int): Result {
+        val ids = newestIds(other, pullWhere(), n)
+        if (ids.isEmpty()) return Result(false, "No files in $otherLabel ${folder.label}")
+        val done = ArrayList<String>()
+        var firstError = ""
+        for (id in ids.reversed()) {
+            val r = pullOne(ctx, id)
+            if (r.ok) done.addAll(r.names) else if (firstError.isEmpty()) firstError = r.message
+        }
+        return summary(done, ids.size, firstError, "<- $otherLabel ${folder.label}")
+    }
+
+    private fun pullOne(ctx: Context, id: Long): Result {
         val src = other
-        val id = newestId(src, pullWhere()) ?: return Result(false, "No files in $otherLabel ${folder.label}")
         val name = column(src, id, "_display_name") ?: "file_$id"
         val mime = column(src, id, "mime_type") ?: "application/octet-stream"
         t("pull from user $src id=$id name=$name mime=$mime")
@@ -290,6 +326,6 @@ object Bridge {
         val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
         ctx.contentResolver.update(dst, done, null, null)
         content("delete", "--user", src, "--uri", "$FILES/$id")
-        return Result(true, "$name <- $otherLabel $rel", name)
+        return Result(true, "$name <- $otherLabel $rel", listOf(name))
     }
 }

@@ -17,15 +17,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-      - run: gradle assembleRelease --no-daemon
+      - name: Compute version
+        id: ver
+        run: |
+          BASE=$(grep '^connectorBase=' gradle.properties | cut -d= -f2)
+          echo "name=${BASE}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: gradle assembleRelease --no-daemon -PbuildNumber=${{ github.run_number }}
+      - name: Name the APK
+        run: cp app/build/outputs/apk/release/*.apk "Connector-v${{ steps.ver.outputs.name }}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: Connector
-          path: app/build/outputs/apk/release/*.apk
-      - name: Publish release
+          name: Connector-v${{ steps.ver.outputs.name }}
+          path: Connector-v${{ steps.ver.outputs.name }}.apk
+      - name: Publish a new release (old ones are kept)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest -y --cleanup-tag || true
-          gh release create latest app/build/outputs/apk/release/*.apk \
-            --title "Connector (latest)" --notes "Latest build"
+          gh release create "v${{ steps.ver.outputs.name }}" \
+            "Connector-v${{ steps.ver.outputs.name }}.apk" \
+            --title "Connector v${{ steps.ver.outputs.name }}" \
+            --notes "Build #${{ github.run_number }}" --latest

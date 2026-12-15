@@ -5,17 +5,23 @@
     android:background="@drawable/widget_bg"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="18dp"
-    android:paddingEnd="10dp">
+    android:paddingStart="16dp"
+    android:paddingEnd="8dp">
 
-    <TextView
+    <!-- Same hand-drawn wordmark as the app; the animated drawable keeps running in the launcher -->
+    <ProgressBar
         android:id="@+id/w_title"
+        android:layout_width="120dp"
+        android:layout_height="17dp"
+        android:contentDescription="Connector"
+        android:indeterminate="true"
+        android:indeterminateDrawable="@drawable/widget_logo_avd"
+        android:indeterminateTint="@null" />
+
+    <FrameLayout
         android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_weight="1"
-        android:text="Connector"
-        android:textColor="@color/w_text"
-        android:textSize="18sp" />
+        android:layout_height="1dp"
+        android:layout_weight="1" />
 
     <TextView
         android:id="@+id/w_to"
@@ -23,12 +29,12 @@
         android:layout_height="40dp"
         android:background="@drawable/widget_btn_tonal"
         android:gravity="center"
-        android:minWidth="72dp"
-        android:paddingStart="18dp"
-        android:paddingEnd="18dp"
+        android:minWidth="52dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
         android:text="To"
         android:textColor="@color/w_on_tonal"
-        android:textSize="15sp" />
+        android:textSize="14sp" />
 
     <TextView
         android:id="@+id/w_from"
@@ -37,10 +43,10 @@
         android:layout_marginStart="8dp"
         android:background="@drawable/widget_btn_primary"
         android:gravity="center"
-        android:minWidth="72dp"
-        android:paddingStart="18dp"
-        android:paddingEnd="18dp"
+        android:minWidth="52dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
         android:text="From"
         android:textColor="@color/w_on_primary"
-        android:textSize="15sp" />
+        android:textSize="14sp" />
 </LinearLayout>

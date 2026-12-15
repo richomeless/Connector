@@ -4,6 +4,6 @@
     <path android:pathData="M36,27 H72 A9,9 0 0 1 81,36 V72 A9,9 0 0 1 72,81 H36 A9,9 0 0 1 27,72 V36 A9,9 0 0 1 36,27 Z" android:strokeColor="#FF000000" android:strokeWidth="1.2" />
     <path android:fillColor="#FF000000" android:strokeColor="#FF000000" android:strokeWidth="0.7"
         android:strokeLineJoin="round"
-        android:pathData="M39,45.4 H55 V41.5 L69,48 L55,54.5 V50.6 H39 Z M69,61.4 H53 V57.5 L39,64 L53,70.5 V66.6 H69 Z" />
-    <path android:fillColor="#FF000000" android:pathData="M73.5,30.4 Q74.4,35.1 79.1,36 Q74.4,36.9 73.5,41.6 Q72.6,36.9 67.9,36 Q72.6,35.1 73.5,30.4 Z" />
+        android:pathData="M39,46.4 H55 V42.5 L69,49 L55,55.5 V51.6 H39 Z M69,60.4 H53 V56.5 L39,63 L53,69.5 V65.6 H69 Z" />
+    <path android:fillColor="#FF000000" android:pathData="M74.3,34.9 Q74.85,39.95 79.9,40.5 Q74.85,41.05 74.3,46.1 Q73.75,41.05 68.7,40.5 Q73.75,39.95 74.3,34.9 Z" />
 </vector>
