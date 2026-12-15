@@ -1,19 +1,26 @@
 package com.richomeless.connector
 
+import android.content.AttributionSource
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.os.UserHandle
-import java.io.FileInputStream
+import android.os.Process
+import java.lang.reflect.InvocationTargetException
 
 /**
  * Daemon user service: runs in its own process with shell identity (via
  * Shizuku) and stays warm between transfers, so a whole move is a handful of
  * in-process MediaStore calls instead of 6-10 `content` shell commands, each
  * booting a JVM. Idle it holds only RAM: no threads polling, no wakelock.
+ *
+ * A user-service process is not a valid app process, so
+ * Context.getContentResolver does not work here. Like the `content` shell
+ * command itself, this talks to each user's MediaProvider directly through
+ * its IContentProvider binder, obtained from ActivityManager.
  *
  * Every operation that can fail before changing anything reports code=2
  * ("unavailable") so the app can fall back to the shell-command path in
@@ -23,72 +30,67 @@ import java.io.FileInputStream
 class ConnectorUserService(private val context: Context) : IConnectorService.Stub() {
 
     private val lock = Any()
-    private val resolvers = HashMap<Int, UserResolver>()
-
-    /** A resolver bound to one Android user, plus how to build its URIs. */
-    private class UserResolver(
-        val resolver: ContentResolver,
-        val user: Int,
-        val prefixAuthority: Boolean
-    ) {
-        fun uri(path: String): Uri =
-            Uri.parse(if (prefixAuthority) "content://$user@media/$path" else "content://media/$path")
-    }
+    private val providers = HashMap<Int, Any>()   // user -> IContentProvider
 
     private class Row(val id: Long, val name: String, val mime: String)
+
+    private val attribution: AttributionSource =
+        AttributionSource.Builder(Process.myUid())
+            .setPackageName("com.android.shell")
+            .build()
 
     override fun destroy() {
         System.exit(0)
     }
 
-    // ------------------------------------------------------------------ users
+    // ------------------------------------------------------- provider access
 
-    /**
-     * Resolver for [user]'s MediaStore. Preferred: a package context created
-     * as that user (hidden API, reachable from the shell-identity process).
-     * Fallback: the `userId@authority` URI form on the base resolver. Each
-     * candidate is probed with an empty query once and then cached.
-     */
-    private fun resolverFor(user: Int): UserResolver {
-        synchronized(resolvers) {
-            resolvers[user]?.let { return it }
-            val candidates = ArrayList<UserResolver>()
-            try {
-                val m = context.javaClass.getMethod(
-                    "createPackageContextAsUser",
-                    String::class.java, Int::class.javaPrimitiveType, UserHandle::class.java
-                )
-                // UserHandle.of is a hidden API too; reach it reflectively.
-                val handle = UserHandle::class.java
-                    .getMethod("of", Int::class.javaPrimitiveType)
-                    .invoke(null, user)
-                val ctx = m.invoke(context, "android", 0, handle) as Context
-                candidates.add(UserResolver(ctx.contentResolver, user, false))
-            } catch (_: Throwable) {
-            }
-            candidates.add(UserResolver(context.contentResolver, user, true))
-            val chosen = candidates.firstOrNull { probe(it) } ?: candidates.last()
-            resolvers[user] = chosen
-            return chosen
+    /** The IContentProvider binder of [user]'s MediaProvider, cached. */
+    private fun providerFor(user: Int): Any {
+        synchronized(providers) {
+            providers[user]?.let { return it }
+            val am = Class.forName("android.app.ActivityManager")
+                .getMethod("getService").invoke(null)
+                ?: throw IllegalStateException("no ActivityManager")
+            val holder = am.javaClass.getMethod(
+                "getContentProviderExternal",
+                String::class.java, Int::class.javaPrimitiveType,
+                IBinder::class.java, String::class.java
+            ).invoke(am, "media", user, null, "media")
+                ?: throw IllegalStateException("no media provider for user $user")
+            val provider = holder.javaClass.getField("provider").get(holder)
+                ?: throw IllegalStateException("media provider binder is null")
+            providers[user] = provider
+            return provider
         }
     }
 
-    private fun probe(r: UserResolver): Boolean = try {
-        r.resolver.query(r.uri(FILES), arrayOf("_id"), "1=0", null, null)?.close()
-        true
-    } catch (_: Throwable) {
-        false
+    /** Reflective IContentProvider call, matched by name and arity. */
+    private fun call(provider: Any, name: String, vararg args: Any?): Any? {
+        val method = provider.javaClass.methods.firstOrNull {
+            it.name == name && it.parameterTypes.size == args.size
+        } ?: throw NoSuchMethodException("$name/${args.size}")
+        return try {
+            method.invoke(provider, *args)
+        } catch (e: InvocationTargetException) {
+            throw e.targetException ?: e
+        }
     }
 
-    // ------------------------------------------------------------------ rows
+    private fun uri(path: String): Uri = Uri.parse("content://media/$path")
 
     private fun queryRows(user: Int, where: String, count: Int): List<Row> {
-        val r = resolverFor(user)
+        val provider = providerFor(user)
+        val extras = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, where)
+            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "_id DESC")
+        }
+        val cursor = call(
+            provider, "query", attribution, uri(FILES),
+            arrayOf("_id", "_display_name", "mime_type"), extras, null
+        ) as? android.database.Cursor ?: throw IllegalStateException("query returned no cursor")
         val rows = ArrayList<Row>()
-        r.resolver.query(
-            r.uri(FILES), arrayOf("_id", "_display_name", "mime_type"),
-            where, null, "_id DESC"
-        )?.use { c ->
+        cursor.use { c ->
             while (c.moveToNext() && rows.size < count) {
                 val id = c.getLong(0)
                 rows.add(
@@ -102,6 +104,46 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
         }
         return rows
     }
+
+    private fun insert(user: Int, collection: String, values: ContentValues): Uri? =
+        call(providerFor(user), "insert", attribution, uri(collection), values, null) as? Uri
+
+    private fun delete(user: Int, rowUri: Uri): Boolean =
+        (call(providerFor(user), "delete", attribution, rowUri, Bundle()) as? Int ?: 0) > 0
+
+    private fun openFile(user: Int, rowUri: Uri, mode: String): ParcelFileDescriptor {
+        val provider = providerFor(user)
+        // openFile arity grew across Android versions; fill by parameter type.
+        val method = provider.javaClass.methods.firstOrNull { it.name == "openFile" }
+            ?: throw NoSuchMethodException("openFile")
+        val args = method.parameterTypes.map { type ->
+            when {
+                type == AttributionSource::class.java -> attribution
+                type == Uri::class.java -> rowUri
+                type == String::class.java -> mode
+                else -> null
+            }
+        }.toTypedArray()
+        val pfd = try {
+            method.invoke(provider, *args)
+        } catch (e: InvocationTargetException) {
+            throw e.targetException ?: e
+        }
+        return pfd as? ParcelFileDescriptor
+            ?: throw IllegalStateException("openFile returned no descriptor")
+    }
+
+    private fun storedSize(user: Int, rowUri: Uri): Long = try {
+        val cursor = call(
+            providerFor(user), "query", attribution, rowUri,
+            arrayOf("_size"), Bundle(), null
+        ) as? android.database.Cursor
+        cursor?.use { c -> if (c.moveToFirst()) c.getLong(0) else -1L } ?: -1L
+    } catch (_: Throwable) {
+        -1L
+    }
+
+    // ------------------------------------------------------------------ rows
 
     override fun newestRows(user: Int, where: String, count: Int): Bundle {
         return try {
@@ -118,15 +160,13 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
     }
 
     override fun openRead(user: Int, id: Long): ParcelFileDescriptor? = try {
-        val r = resolverFor(user)
-        r.resolver.openFileDescriptor(r.uri("$FILES/$id"), "r")
+        openFile(user, uri("$FILES/$id"), "r")
     } catch (_: Throwable) {
         null
     }
 
     override fun deleteRow(user: Int, id: Long): Boolean = try {
-        val r = resolverFor(user)
-        r.resolver.delete(r.uri("$FILES/$id"), null, null) > 0
+        delete(user, uri("$FILES/$id"))
     } catch (_: Throwable) {
         false
     }
@@ -166,15 +206,19 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
         callback: IConnectorCallback?
     ): String? {
         emit(callback, "# ${row.name}  (${row.mime})")
-        val src = resolverFor(srcUser)
-        val input = try {
-            src.resolver.openInputStream(src.uri("$FILES/${row.id}"))
+        val srcPfd = try {
+            openFile(srcUser, uri("$FILES/${row.id}"), "r")
         } catch (e: Throwable) {
             null
         } ?: return "Cannot open source: ${row.name}"
         val dstUri = insertRow(dstUser, row.name, row.mime, downloadRel, shotsRel, folderIsShots, callback)
-            ?: run { input.close(); return "Insert failed for ${row.name} in user $dstUser" }
-        val error = streamInto(dstUser, dstUri, row.name) { out -> input.use { it.copyTo(out) } }
+            ?: run {
+                try { srcPfd.close() } catch (_: Throwable) {}
+                return "Insert failed for ${row.name} in user $dstUser"
+            }
+        val error = streamInto(dstUser, dstUri, row.name) { out ->
+            ParcelFileDescriptor.AutoCloseInputStream(srcPfd).use { it.copyTo(out) }
+        }
         if (error != null) return error
         deleteRow(srcUser, row.id)
         return null
@@ -189,7 +233,7 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
         val dstUri = insertRow(dstUser, name, mime, downloadRel, shotsRel, folderIsShots, callback)
             ?: return unavailable(null)   // input untouched: app may fall back
         val error = streamInto(dstUser, dstUri, name) { out ->
-            FileInputStream(input.fileDescriptor).use { it.copyTo(out) }
+            ParcelFileDescriptor.AutoCloseInputStream(input).use { it.copyTo(out) }
         }
         try { input.close() } catch (_: Throwable) {}
         Bundle().apply {
@@ -211,7 +255,6 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
             DOWNLOADS to mime, DOWNLOADS to "application/octet-stream",
             FILES to mime, FILES to "application/octet-stream"
         )
-        val dst = resolverFor(dstUser)
         for ((collection, m) in attempts) {
             emit(callback, "$ insert content://media/$collection --user $dstUser")
             try {
@@ -220,7 +263,7 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
                     put("relative_path", rel)
                     put("mime_type", m)
                 }
-                dst.resolver.insert(dst.uri(collection), values)?.let { return it }
+                insert(dstUser, collection, values)?.let { return it }
             } catch (_: Throwable) {
                 // try the next collection/mime combination
             }
@@ -237,25 +280,17 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
         dstUser: Int, dstUri: Uri, name: String,
         copy: (java.io.OutputStream) -> Long
     ): String? {
-        val dst = resolverFor(dstUser)
         var bytes = 0L
         var failure: String? = null
         try {
-            val out = dst.resolver.openOutputStream(dstUri)
-                ?: throw IllegalStateException("no output stream")
-            out.use { bytes = copy(it) }
+            val pfd = openFile(dstUser, dstUri, "w")
+            ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { bytes = copy(it) }
         } catch (e: Throwable) {
             failure = "${e.javaClass.simpleName}: ${e.message}"
         }
-        val size = try {
-            dst.resolver.query(dstUri, arrayOf("_size"), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getLong(0) else -1L
-            } ?: -1L
-        } catch (_: Throwable) {
-            -1L
-        }
+        val size = storedSize(dstUser, dstUri)
         if (failure != null || bytes == 0L || (size >= 0 && size != bytes)) {
-            try { dst.resolver.delete(dstUri, null, null) } catch (_: Throwable) {}
+            try { delete(dstUser, dstUri) } catch (_: Throwable) {}
             return "Write failed for $name (sent=$bytes, stored=$size) ${failure ?: ""}".trim()
         }
         return null

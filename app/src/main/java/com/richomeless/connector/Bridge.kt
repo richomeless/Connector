@@ -89,7 +89,7 @@ object Bridge {
 
     // Bump when ConnectorUserService code changes, so a warm daemon from an
     // older build is replaced instead of reused.
-    private const val SERVICE_VERSION = 1
+    private const val SERVICE_VERSION = 2
 
     @Volatile private var service: IConnectorService? = null
     @Volatile private var serviceConnection: ServiceConnection? = null
@@ -132,9 +132,10 @@ object Bridge {
             return try {
                 serviceConnection = conn
                 Shizuku.bindUserService(args, conn)
-                latch.await(6, TimeUnit.SECONDS)
+                if (!latch.await(6, TimeUnit.SECONDS)) t("daemon bind timed out")
                 service?.takeIf { it.asBinder().isBinderAlive }
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                t("daemon bind failed: ${e.javaClass.simpleName}: ${e.message}")
                 null
             }
         }
@@ -373,7 +374,7 @@ object Bridge {
     private fun pushViaService(ctx: Context, uri: Uri, name: String, mime: String): Result? {
         val svc = obtainService(ctx) ?: return null
         val input = ctx.contentResolver.openInputStream(uri) ?: return null
-        emit("# daemon service")
+        emit("# daemon service"); t("daemon service (share)")
         val pipe = ParcelFileDescriptor.createPipe()
         val writer = Thread {
             try {
@@ -396,7 +397,11 @@ object Bridge {
         try { pipe[0].close() } catch (_: Throwable) {}
         writer.join(1000)
         return when (bundle.getInt("code")) {
-            2 -> null   // nothing was created; shell path can retry safely
+            2 -> {      // nothing was created; shell path can retry safely
+                t("daemon unavailable: ${bundle.getString("message")}")
+                emit("# daemon unavailable, shell fallback")
+                null
+            }
             0 -> {
                 val toShots = folder == Folder.SCREENSHOTS && mime.startsWith("image/")
                 val rel = if (toShots) Folder.SCREENSHOTS.dstRel else Folder.DOWNLOAD.dstRel
@@ -417,7 +422,7 @@ object Bridge {
 
     private fun doPushMany(ctx: Context, n: Int): Result {
         obtainService(ctx)?.let { svc ->
-            emit("# daemon service")
+            emit("# daemon service"); t("daemon service (push)")
             val bundle = try {
                 svc.moveNewest(
                     meId, otherId, pullWhere(), Folder.DOWNLOAD.dstRel,
@@ -427,7 +432,10 @@ object Bridge {
                 return Result(false, "Daemon error: ${e.javaClass.simpleName}: ${e.message}")
             }
             when (bundle.getInt("code")) {
-                2 -> Unit   // unavailable before any change: shell path below
+                2 -> {      // unavailable before any change: shell path below
+                    t("daemon unavailable: ${bundle.getString("message")}")
+                    emit("# daemon unavailable, shell fallback")
+                }
                 3 -> return Result(false, "No files in this profile's ${folder.label}")
                 else -> return summary(
                     bundle.getStringArrayList("names") ?: arrayListOf(),
@@ -483,10 +491,12 @@ object Bridge {
                 null
             }
             if (bundle == null || bundle.getInt("code") == 2) {
+                t("daemon unavailable: ${bundle?.getString("message")}")
+                emit("# daemon unavailable, shell fallback")
                 svc = null                          // shell fallback for everything
                 newestRows(other, pullWhere(), n)
             } else {
-                emit("# daemon service")
+                emit("# daemon service"); t("daemon service (pull)")
                 val ids = bundle.getLongArray("ids") ?: longArrayOf()
                 val names = bundle.getStringArray("names") ?: arrayOf()
                 val mimes = bundle.getStringArray("mimes") ?: arrayOf()
