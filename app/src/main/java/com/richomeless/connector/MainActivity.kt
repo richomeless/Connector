@@ -438,6 +438,7 @@ class MainActivity : Activity() {
             imeOptions = EditorInfo.IME_ACTION_DONE
             setSingleLine()
             setSelectAllOnFocus(true)
+            isCursorVisible = false
             setOnClickListener { selectAll() }
             gravity = Gravity.CENTER
             textSize = 20f
@@ -454,15 +455,19 @@ class MainActivity : Activity() {
                     Bridge.setCount(this@MainActivity, n)
                 }
             })
-            setOnEditorActionListener { v, actionId, _ ->
+            setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_DONE) {
-                    v.clearFocus()
-                    getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
+                    dismissNumberEditing()
                     true
                 } else false
             }
             setOnFocusChangeListener { _, has ->
-                if (!has) setText(Bridge.getCount(this@MainActivity).toString())
+                // The caret only exists while editing; losing focus also drops the selection.
+                isCursorVisible = has
+                if (!has) {
+                    setText(Bridge.getCount(this@MainActivity).toString())
+                    setSelection(text.length)
+                }
             }
         }
         minusBtn = sideButton("\u2212", segBg(tonal, o, i, i, o), -1)
@@ -500,15 +505,35 @@ class MainActivity : Activity() {
         holdRunnable = null
     }
 
-    /** Tap anywhere outside the number field: drop focus, hide the keyboard and the caret. */
+    /**
+     * End number editing completely: collapse the selection, hide the caret,
+     * drop focus and hide the keyboard, leaving no trace of the tap on the field.
+     */
+    private fun dismissNumberEditing() {
+        if (!::numberField.isInitialized) return
+        numberField.setSelection(numberField.text.length)
+        numberField.isCursorVisible = false
+        if (numberField.hasFocus()) numberField.clearFocus()
+        if (::scroll.isInitialized) scroll.requestFocus()
+        getSystemService(InputMethodManager::class.java)
+            .hideSoftInputFromWindow(numberField.windowToken, 0)
+        window.insetsController?.hide(WindowInsets.Type.ime())
+    }
+
+    /** Tap anywhere outside the number field: end editing (see [dismissNumberEditing]). */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN && ::numberField.isInitialized && numberField.hasFocus()) {
-            val r = android.graphics.Rect()
-            numberField.getGlobalVisibleRect(r)
-            if (!r.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
-                numberField.clearFocus()
-                scroll.requestFocus()
-                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(numberField.windowToken, 0)
+        val down = ev.actionMasked == MotionEvent.ACTION_DOWN ||
+            ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN
+        if (down && ::numberField.isInitialized) {
+            val editing = numberField.hasFocus() || numberField.isCursorVisible ||
+                numberField.selectionStart != numberField.selectionEnd
+            if (editing) {
+                // Compare in screen coordinates, the same space as rawX/rawY.
+                val loc = IntArray(2)
+                numberField.getLocationOnScreen(loc)
+                val inside = ev.rawX >= loc[0] && ev.rawX < loc[0] + numberField.width &&
+                    ev.rawY >= loc[1] && ev.rawY < loc[1] + numberField.height
+                if (!inside) dismissNumberEditing()
             }
         }
         return super.dispatchTouchEvent(ev)
@@ -518,6 +543,8 @@ class MainActivity : Activity() {
         val cur = numberField.text.toString().toIntOrNull() ?: Bridge.getCount(this)
         val n = (cur + step).coerceIn(1, 99)
         numberField.setText(n.toString())
+        // +/- is "outside the number": never bring back the caret or a selection.
+        numberField.isCursorVisible = numberField.hasFocus()
         numberField.setSelection(numberField.text.length)
         Bridge.setCount(this, n)
         numberField.animate().cancel()
