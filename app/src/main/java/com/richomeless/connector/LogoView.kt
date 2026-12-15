@@ -15,8 +15,9 @@ import android.view.View
 /**
  * Hand-drawn monoline "Connector" wordmark (its own letterforms, not a system font).
  * The animation is the widget logo animation, exactly: a white pulse trims along
- * each letter in turn over a 4200 ms loop (same keyframes as widget_logo_avd.xml),
- * and the status dot beats with an expanding ring every 1400 ms.
+ * each letter in turn (same keyframes as widget_logo_avd.xml), and the status
+ * dot beats with an expanding ring. The widget loop is 4200 ms; this runs 15%
+ * faster, so one loop is 4200 / 1.15 = 3652 ms.
  * Driven by the wall clock, not a ValueAnimator, so the Developer options
  * animator-duration scale cannot change its speed.
  */
@@ -49,7 +50,7 @@ class LogoView(ctx: Context) : View(ctx) {
 
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            t = ((SystemClock.uptimeMillis() - startMs) % 4200L) / 4200f
+            t = ((SystemClock.uptimeMillis() - startMs) % 3652L) / 3652f
             invalidate()
             Choreographer.getInstance().postFrameCallback(this)
         }
@@ -165,7 +166,8 @@ class LogoView(ctx: Context) : View(ctx) {
             }
         }
 
-        // Heartbeat dot and ring, 1400 ms, exactly like the widget.
+        // Heartbeat dot and ring, exactly like the widget (1400 ms there,
+        // scaled with the rest of the loop here).
         val beat = (t * 3f) % 1f
         val dx = wordWidth + 5f
         val dy = 18.5f
