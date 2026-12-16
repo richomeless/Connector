@@ -4,6 +4,7 @@ import android.animation.ArgbEvaluator
 import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -308,7 +309,7 @@ class MainActivity : Activity() {
             setTextColor(cText)
         })
         howCard.addView(TextView(this).apply {
-            this.text = "To: share any file to Connector, or tap \"To\" to move the newest files of the selected folder.\n\nFrom: tap \"From\" (or use the widget / Quick Settings tile) to move the newest files from the other profile.\n\nThe number sets how many of the newest files move each time."
+            this.text = "To: share any file to Connector, or tap \"To\" to move the newest files of the selected folder.\n\nFrom: tap \"From\" (or use the widget / Quick Settings tile) to move the newest files from the other profile.\n\nThe number sets how many of the newest files move each time.\n\nLong-press the folder button to use any folder you like: enter its path, give it a name, and it joins the Download / Screenshots rotation."
             textSize = 14f
             setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
@@ -711,14 +712,22 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- folder toggle
 
-    private fun fillFor(f: Folder) = if (f == Folder.SCREENSHOTS) primary else tonal
-    private fun fgFor(f: Folder) = if (f == Folder.SCREENSHOTS) onPrimary else onTonal
+    private fun fillFor(f: Folder) = when (f) {
+        Folder.SCREENSHOTS -> primary
+        Folder.CUSTOM -> getColor(if (night) android.R.color.system_accent3_700 else android.R.color.system_accent3_200)
+        Folder.DOWNLOAD -> tonal
+    }
+    private fun fgFor(f: Folder) = when (f) {
+        Folder.SCREENSHOTS -> onPrimary
+        Folder.CUSTOM -> getColor(if (night) android.R.color.system_accent3_100 else android.R.color.system_accent3_900)
+        Folder.DOWNLOAD -> onTonal
+    }
 
     private fun folderToggle(): View {
         val f0 = Bridge.currentFolder(this)
         toggleBg = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(fillFor(f0)) }
         toggleLabel = TextView(this).apply {
-            this.text = f0.label
+            this.text = Bridge.folderLabel(this@MainActivity)
             textSize = 16f
             gravity = Gravity.CENTER
             setTextColor(fgFor(f0))
@@ -743,14 +752,76 @@ class MainActivity : Activity() {
                 false
             }
             setOnClickListener { toggleFolder() }
+            setOnLongClickListener {
+                Haptics.blip(this@MainActivity)
+                askCustomPath()
+                true
+            }
         }
         return toggleBox
     }
 
     private fun toggleFolder() {
         val cur = Bridge.currentFolder(this)
-        val next = if (cur == Folder.DOWNLOAD) Folder.SCREENSHOTS else Folder.DOWNLOAD
+        val hasCustom = Bridge.customPath(this).isNotEmpty()
+        val next = when (cur) {
+            Folder.DOWNLOAD -> Folder.SCREENSHOTS
+            Folder.SCREENSHOTS -> if (hasCustom) Folder.CUSTOM else Folder.DOWNLOAD
+            Folder.CUSTOM -> Folder.DOWNLOAD
+        }
         Bridge.selectFolder(this, next)
+        showFolder(cur, next)
+    }
+
+    /** Long-press on the folder button: path first, then a display name. */
+    private fun askCustomPath() {
+        val input = EditText(this).apply {
+            hint = "DCIM/Screen recordings"
+            setText(Bridge.customPath(this@MainActivity).trim('/'))
+            setSelection(text.length)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Custom folder path")
+            .setMessage("Relative to internal storage, e.g. DCIM/Screen recordings. " +
+                "Files move between this same folder in both profiles.")
+            .setView(input)
+            .setPositiveButton("Next") { _, _ ->
+                val rel = Bridge.normalizePath(input.text.toString())
+                if (rel == null) {
+                    Toast.makeText(this, "That path does not look usable", Toast.LENGTH_SHORT).show()
+                } else {
+                    askCustomName(rel)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun askCustomName(rel: String) {
+        val input = EditText(this).apply {
+            hint = rel.trim('/').substringAfterLast('/')
+            setText(Bridge.customName(this@MainActivity))
+            setSelection(text.length)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Name this folder")
+            .setMessage(rel)
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                    .ifEmpty { rel.trim('/').substringAfterLast('/') }
+                val cur = Bridge.currentFolder(this)
+                Bridge.setCustom(this, rel, name)
+                showFolder(cur, Folder.CUSTOM)
+                Toast.makeText(this, "$name \u2192 $rel", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Back") { _, _ -> askCustomPath() }
+            .show()
+    }
+
+    private fun showFolder(cur: Folder, next: Folder) {
 
         ValueAnimator.ofObject(ArgbEvaluator(), fillFor(cur), fillFor(next)).apply {
             duration = 280
@@ -765,7 +836,7 @@ class MainActivity : Activity() {
         // label slides out upward and the new one rises in with a little overshoot
         toggleLabel.animate().cancel()
         toggleLabel.animate().alpha(0f).translationY(-dp(12).toFloat()).setDuration(100).withEndAction {
-            toggleLabel.text = next.label
+            toggleLabel.text = Bridge.folderLabel(this@MainActivity)
             toggleLabel.translationY = dp(12).toFloat()
             toggleLabel.animate().alpha(1f).translationY(0f).setDuration(280)
                 .setInterpolator(OvershootInterpolator(2.5f)).start()
@@ -807,7 +878,7 @@ class MainActivity : Activity() {
             return
         }
         busy = true
-        typer.enqueue("# $label  x${Bridge.getCount(this)}  ${Bridge.currentFolder(this).label}", cText)
+        typer.enqueue("# $label  x${Bridge.getCount(this)}  ${Bridge.folderLabel(this)}", cText)
         Bridge.onLine = { line ->
             runOnUiThread {
                 typer.enqueue(line, if (line.startsWith("#")) cText else null, segsFor(line))

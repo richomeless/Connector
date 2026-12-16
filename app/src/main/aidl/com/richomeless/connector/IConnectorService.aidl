@@ -20,12 +20,12 @@ interface IConnectorService {
 
     /** Move newest [count] files srcUser -> dstUser entirely inside the service. */
     Bundle moveNewest(int srcUser, int dstUser, String srcWhere,
-                      String downloadRel, String shotsRel, boolean folderIsShots,
+                      String dstRel, boolean isShots,
                       int count, IConnectorCallback callback) = 2;
 
     /** Stream [input] into a new row in dstUser (share intent path). */
     Bundle sendStream(int dstUser, String name, String mime,
-                      String downloadRel, String shotsRel, boolean folderIsShots,
+                      String dstRel, boolean isShots,
                       in ParcelFileDescriptor input, IConnectorCallback callback) = 3;
 
     /** Open a row of another user for reading; null when unavailable. */

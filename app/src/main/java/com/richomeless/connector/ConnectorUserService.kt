@@ -172,7 +172,7 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
 
     override fun moveNewest(
         srcUser: Int, dstUser: Int, srcWhere: String,
-        downloadRel: String, shotsRel: String, folderIsShots: Boolean,
+        dstRel: String, isShots: Boolean,
         count: Int, callback: IConnectorCallback?
     ): Bundle = synchronized(lock) {
         val rows = try {
@@ -184,7 +184,7 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
         val names = ArrayList<String>()
         var firstError = ""
         for (row in rows.reversed()) {          // oldest of the N first, keep order
-            val error = moveOne(srcUser, dstUser, row, downloadRel, shotsRel, folderIsShots, callback)
+            val error = moveOne(srcUser, dstUser, row, dstRel, isShots, callback)
             if (error == null) names.add(row.name)
             else if (firstError.isEmpty()) firstError = error
         }
@@ -199,7 +199,7 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
     /** Returns null on success, or an error message. Source is deleted last. */
     private fun moveOne(
         srcUser: Int, dstUser: Int, row: Row,
-        downloadRel: String, shotsRel: String, folderIsShots: Boolean,
+        dstRel: String, isShots: Boolean,
         callback: IConnectorCallback?
     ): String? {
         emit(callback, "# ${row.name}  (${row.mime})")
@@ -208,7 +208,7 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
         } catch (e: Throwable) {
             null
         } ?: return "Cannot open source: ${row.name}"
-        val dstUri = insertRow(dstUser, row.name, row.mime, downloadRel, shotsRel, folderIsShots, callback)
+        val dstUri = insertRow(dstUser, row.name, row.mime, dstRel, isShots, callback)
             ?: run {
                 try { srcPfd.close() } catch (_: Throwable) {}
                 return "Insert failed for ${row.name} in user $dstUser"
@@ -223,11 +223,11 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
 
     override fun sendStream(
         dstUser: Int, name: String, mime: String,
-        downloadRel: String, shotsRel: String, folderIsShots: Boolean,
+        dstRel: String, isShots: Boolean,
         input: ParcelFileDescriptor, callback: IConnectorCallback?
     ): Bundle = synchronized(lock) {
         emit(callback, "# $name  ($mime)")
-        val dstUri = insertRow(dstUser, name, mime, downloadRel, shotsRel, folderIsShots, callback)
+        val dstUri = insertRow(dstUser, name, mime, dstRel, isShots, callback)
             ?: return unavailable(null)   // input untouched: app may fall back
         val error = streamInto(dstUser, dstUri, name) { out ->
             ParcelFileDescriptor.AutoCloseInputStream(input).use { it.copyTo(out) }
@@ -243,15 +243,24 @@ class ConnectorUserService(private val context: Context) : IConnectorService.Stu
     /** Create the destination row, trying the same collections as the shell path. */
     private fun insertRow(
         dstUser: Int, name: String, mime: String,
-        downloadRel: String, shotsRel: String, folderIsShots: Boolean,
+        dstRel: String, isShots: Boolean,
         callback: IConnectorCallback?
     ): Uri? {
-        val toShots = folderIsShots && mime.startsWith("image/")
-        val rel = if (toShots) shotsRel else downloadRel
-        val attempts = if (toShots) listOf(IMAGES to mime, FILES to mime) else listOf(
-            DOWNLOADS to mime, DOWNLOADS to "application/octet-stream",
-            FILES to mime, FILES to "application/octet-stream"
-        )
+        // Screenshots takes images only; anything else falls back to Download.
+        // A custom folder takes everything, via the Files collection first.
+        val toShots = isShots && mime.startsWith("image/")
+        val rel = if (isShots && !toShots) "Download/" else dstRel
+        val attempts = when {
+            toShots -> listOf(IMAGES to mime, FILES to mime)
+            rel == "Download/" -> listOf(
+                DOWNLOADS to mime, DOWNLOADS to "application/octet-stream",
+                FILES to mime, FILES to "application/octet-stream"
+            )
+            else -> listOf(
+                FILES to mime, FILES to "application/octet-stream",
+                DOWNLOADS to mime
+            )
+        }
         for ((collection, m) in attempts) {
             emit(callback, "$ insert content://media/$collection --user $dstUser")
             try {

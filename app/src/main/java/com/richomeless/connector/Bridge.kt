@@ -27,7 +27,9 @@ enum class Folder(val label: String, val srcWhere: String, val dstRel: String) {
         "Screenshots",
         "(relative_path='Pictures/Screenshots/' OR relative_path='DCIM/Screenshots/')",
         "Pictures/Screenshots/"
-    )
+    ),
+    // Path and display name come from prefs; see Bridge.spec.
+    CUSTOM("Custom", "", "")
 }
 
 /**
@@ -46,6 +48,13 @@ object Bridge {
 
     @Volatile private var folder = Folder.DOWNLOAD
 
+    /** Effective folder: label, source query and destination relative path. */
+    class Spec(val label: String, val srcWhere: String, val dstRel: String, val isShots: Boolean)
+
+    @Volatile private var spec = Spec(
+        Folder.DOWNLOAD.label, Folder.DOWNLOAD.srcWhere, Folder.DOWNLOAD.dstRel, false
+    )
+
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("log", Context.MODE_PRIVATE)
 
     fun currentFolder(ctx: Context): Folder = try {
@@ -54,11 +63,58 @@ object Bridge {
 
     fun selectFolder(ctx: Context, f: Folder) { prefs(ctx).edit().putString("folder", f.name).apply() }
 
+    /** Custom folder relative path with trailing slash, e.g. "DCIM/Screen recordings/". */
+    fun customPath(ctx: Context): String = prefs(ctx).getString("custom_path", "") ?: ""
+    fun customName(ctx: Context): String = prefs(ctx).getString("custom_name", "") ?: ""
+
+    fun setCustom(ctx: Context, relPath: String, name: String) {
+        prefs(ctx).edit()
+            .putString("custom_path", relPath)
+            .putString("custom_name", name)
+            .putString("folder", Folder.CUSTOM.name)
+            .apply()
+    }
+
+    /**
+     * Normalize a user-typed folder into a MediaStore relative path with a
+     * trailing slash, or null when it is not usable. Accepts "DCIM/Foo",
+     * "/sdcard/DCIM/Foo" and "/storage/emulated/0/DCIM/Foo".
+     */
+    fun normalizePath(input: String): String? {
+        var p = input.trim().replace('\\', '/')
+        p = p.removePrefix("/storage/emulated/0/").removePrefix("/storage/emulated/10/")
+            .removePrefix("/sdcard/").trim('/')
+        if (p.isEmpty() || p.contains("..") || p.contains('\'') || p.contains('"')) return null
+        return "$p/"
+    }
+
+    fun spec(ctx: Context): Spec = when (currentFolder(ctx)) {
+        Folder.CUSTOM -> {
+            val path = customPath(ctx).ifEmpty { Folder.DOWNLOAD.dstRel }
+            val name = customName(ctx).ifEmpty { path.trim('/').substringAfterLast('/') }
+            Spec(name, "relative_path='${path.replace("'", "''")}'", path, false)
+        }
+        Folder.SCREENSHOTS -> Spec(
+            Folder.SCREENSHOTS.label, Folder.SCREENSHOTS.srcWhere, Folder.SCREENSHOTS.dstRel, true
+        )
+        Folder.DOWNLOAD -> Spec(
+            Folder.DOWNLOAD.label, Folder.DOWNLOAD.srcWhere, Folder.DOWNLOAD.dstRel, false
+        )
+    }
+
+    fun folderLabel(ctx: Context): String = spec(ctx).label
+
+    /** Load the selected folder + spec before an operation. */
+    private fun loadFolder(ctx: Context) {
+        loadFolder(ctx)
+        spec = spec(ctx)
+    }
+
     /** How many of the newest files each transfer moves (1..99). */
     fun getCount(ctx: Context): Int = prefs(ctx).getInt("count", 1).coerceIn(1, 99)
     fun setCount(ctx: Context, n: Int) { prefs(ctx).edit().putInt("count", n.coerceIn(1, 99)).apply() }
 
-    private fun pullWhere() = "${folder.srcWhere} AND is_pending=0 AND is_trashed=0"
+    private fun pullWhere() = "${spec.srcWhere} AND is_pending=0 AND is_trashed=0"
 
     /** User id this copy of the app is running in (0 = main, 10 = Secure Folder). */
     private val meId: Int get() = android.os.Process.myUid() / 100000
@@ -89,7 +145,7 @@ object Bridge {
 
     // Bump when ConnectorUserService code changes, so a warm daemon from an
     // older build is replaced instead of reused.
-    private const val SERVICE_VERSION = 3
+    private const val SERVICE_VERSION = 4
 
     @Volatile private var service: IConnectorService? = null
     @Volatile private var serviceConnection: ServiceConnection? = null
@@ -157,7 +213,7 @@ object Bridge {
     fun fullLog(ctx: Context): String {
         val ver = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Throwable) { "?" }
         val hist = prefs(ctx).getString("history", "") ?: ""
-        return "Connector $ver | profile $meId | folder ${currentFolder(ctx).label} x${getCount(ctx)} | " +
+        return "Connector $ver | profile $meId | folder ${folderLabel(ctx)} x${getCount(ctx)} | " +
             "Android SDK ${android.os.Build.VERSION.SDK_INT} | ${android.os.Build.MODEL} | Shizuku ready=${ready()}\n\n" +
             hist.ifEmpty { "(no log yet)" }
     }
@@ -299,7 +355,11 @@ object Bridge {
     private fun startBeforeQuery(): java.util.concurrent.FutureTask<Long> {
         val dst = other
         val task = java.util.concurrent.FutureTask {
-            newestId(dst, "relative_path IN ('Download/','Pictures/Screenshots/')") ?: 0L
+            newestId(
+                dst,
+                "relative_path IN ('Download/','Pictures/Screenshots/'," +
+                    "'${spec.dstRel.replace("'", "''")}')"
+            ) ?: 0L
         }
         Thread(task).start()
         return task
@@ -346,8 +406,9 @@ object Bridge {
         emit("# $name  ($mime)")
 
         // Screenshots only for images; anything else goes to Download.
-        val toShots = folder == Folder.SCREENSHOTS && mime.startsWith("image/")
-        val rel = if (toShots) Folder.SCREENSHOTS.dstRel else Folder.DOWNLOAD.dstRel
+        // A custom folder takes everything.
+        val toShots = spec.isShots && mime.startsWith("image/")
+        val rel = if (spec.isShots && !toShots) Folder.DOWNLOAD.dstRel else spec.dstRel
         val anyWhere = "relative_path='$rel'"
         val before = try { beforeFuture?.get() } catch (_: Throwable) { null }
             ?: newestId(dst, anyWhere) ?: 0L
@@ -355,13 +416,20 @@ object Bridge {
         var rowId: Long? = null
         var rowUri = ""
         val errors = StringBuilder()
-        val allAttempts = if (toShots) listOf(IMAGES to mime, FILES to mime) else listOf(
-            DOWNLOADS to mime, DOWNLOADS to "application/octet-stream",
-            FILES to mime, FILES to "application/octet-stream"
-        )
+        val allAttempts = when {
+            toShots -> listOf(IMAGES to mime, FILES to mime)
+            rel == Folder.DOWNLOAD.dstRel -> listOf(
+                DOWNLOADS to mime, DOWNLOADS to "application/octet-stream",
+                FILES to mime, FILES to "application/octet-stream"
+            )
+            else -> listOf(
+                FILES to mime, FILES to "application/octet-stream",
+                DOWNLOADS to mime
+            )
+        }
         // Each failed attempt costs two shell processes; start with the one
         // that succeeded last time for this folder kind.
-        val cacheKey = if (toShots) "insert_shots" else "insert_download"
+        val cacheKey = when { toShots -> "insert_shots"; rel == Folder.DOWNLOAD.dstRel -> "insert_download"; else -> "insert_custom" }
         fun attemptTag(collection: String, m: String) =
             collection + "|" + if (m == "application/octet-stream") "octet" else "mime"
         val cached = prefs(ctx).getString(cacheKey, null)
@@ -416,7 +484,7 @@ object Bridge {
 
     /** Share intent: a content Uri from the sharing app -> other profile. */
     fun push(ctx: Context, uri: Uri): Result {
-        folder = currentFolder(ctx)
+        loadFolder(ctx)
         return rec(ctx, try {
             val (name, mime) = describe(ctx, uri)
             pushViaService(ctx, uri, name, mime) ?: run {
@@ -444,8 +512,8 @@ object Bridge {
         }.also { it.start() }
         val bundle = try {
             svc.sendStream(
-                otherId, name, mime, Folder.DOWNLOAD.dstRel, Folder.SCREENSHOTS.dstRel,
-                folder == Folder.SCREENSHOTS, pipe[0], serviceCallback
+                otherId, name, mime, spec.dstRel, spec.isShots,
+                pipe[0], serviceCallback
             )
         } catch (e: Throwable) {
             try { pipe[0].close() } catch (_: Throwable) {}
@@ -461,8 +529,8 @@ object Bridge {
                 null
             }
             0 -> {
-                val toShots = folder == Folder.SCREENSHOTS && mime.startsWith("image/")
-                val rel = if (toShots) Folder.SCREENSHOTS.dstRel else Folder.DOWNLOAD.dstRel
+                val toShots = spec.isShots && mime.startsWith("image/")
+                val rel = if (spec.isShots && !toShots) Folder.DOWNLOAD.dstRel else spec.dstRel
                 Result(true, "$name -> $otherLabel $rel", listOf(name))
             }
             else -> Result(false, bundle.getString("message") ?: "Daemon error")
@@ -471,7 +539,7 @@ object Bridge {
 
     /** Newest N files of THIS profile's selected folder -> other profile (moved). */
     fun pushNewest(ctx: Context): Result {
-        folder = currentFolder(ctx)
+        loadFolder(ctx)
         val n = getCount(ctx)
         return rec(ctx, try { doPushMany(ctx, n) } catch (e: Throwable) {
             Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
@@ -483,8 +551,7 @@ object Bridge {
             emit("# daemon service"); t("daemon service (push)")
             val bundle = try {
                 svc.moveNewest(
-                    meId, otherId, pullWhere(), Folder.DOWNLOAD.dstRel,
-                    Folder.SCREENSHOTS.dstRel, folder == Folder.SCREENSHOTS, n, serviceCallback
+                    meId, otherId, pullWhere(), spec.dstRel, spec.isShots, n, serviceCallback
                 )
             } catch (e: Throwable) {
                 return Result(false, "Daemon error: ${e.javaClass.simpleName}: ${e.message}")
@@ -494,18 +561,18 @@ object Bridge {
                     t("daemon unavailable: ${bundle.getString("message")}")
                     emit("# daemon unavailable, shell fallback")
                 }
-                3 -> return Result(false, "No files in this profile's ${folder.label}")
+                3 -> return Result(false, "No files in this profile's ${spec.label}")
                 else -> return summary(
                     bundle.getStringArrayList("names") ?: arrayListOf(),
                     bundle.getInt("total", n),
                     bundle.getString("message") ?: "",
-                    "-> $otherLabel ${folder.label}"
+                    "-> $otherLabel ${spec.label}"
                 )
             }
         }
         val beforeFuture = startBeforeQuery()   // overlaps the source query below
         val rows = newestRows(me, pullWhere(), n)
-        if (rows.isEmpty()) return Result(false, "No files in this profile's ${folder.label}")
+        if (rows.isEmpty()) return Result(false, "No files in this profile's ${spec.label}")
         val done = ArrayList<String>()
         var firstError = ""
         var first = true
@@ -514,7 +581,7 @@ object Bridge {
             first = false
             if (r.ok) done.addAll(r.names) else if (firstError.isEmpty()) firstError = r.message
         }
-        return summary(done, rows.size, firstError, "-> $otherLabel ${folder.label}")
+        return summary(done, rows.size, firstError, "-> $otherLabel ${spec.label}")
     }
 
     private fun pushOne(
@@ -533,7 +600,7 @@ object Bridge {
 
     /** Newest N files of the OTHER profile's selected folder -> this profile (moved). */
     fun pull(ctx: Context): Result {
-        folder = currentFolder(ctx)
+        loadFolder(ctx)
         val n = getCount(ctx)
         return rec(ctx, try { doPullMany(ctx, n) } catch (e: Throwable) {
             Result(false, "Exception: ${e.javaClass.simpleName}: ${e.message}")
@@ -563,14 +630,14 @@ object Bridge {
         } else {
             newestRows(other, pullWhere(), n)
         }
-        if (rows.isEmpty()) return Result(false, "No files in $otherLabel ${folder.label}")
+        if (rows.isEmpty()) return Result(false, "No files in $otherLabel ${spec.label}")
         val done = ArrayList<String>()
         var firstError = ""
         for (row in rows.reversed()) {
             val r = pullOne(ctx, row, svc)
             if (r.ok) done.addAll(r.names) else if (firstError.isEmpty()) firstError = r.message
         }
-        return summary(done, rows.size, firstError, "<- $otherLabel ${folder.label}")
+        return summary(done, rows.size, firstError, "<- $otherLabel ${spec.label}")
     }
 
     private fun pullOne(ctx: Context, row: Row, svc: IConnectorService? = null): Result {
@@ -581,10 +648,19 @@ object Bridge {
         t("pull from user $src id=$id name=$name mime=$mime")
         emit("# $name  ($mime)")
 
-        val toShots = folder == Folder.SCREENSHOTS && mime.startsWith("image/")
-        val collection = if (toShots) MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                         else MediaStore.Downloads.EXTERNAL_CONTENT_URI
-        val rel = if (toShots) "Pictures/Screenshots" else "Download"
+        val toShots = spec.isShots && mime.startsWith("image/")
+        val rel = when {
+            toShots -> "Pictures/Screenshots"
+            spec.isShots -> "Download"
+            else -> spec.dstRel.trim('/')
+        }
+        val collection = when {
+            mime.startsWith("image/") -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            mime.startsWith("video/") -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            mime.startsWith("audio/") -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            rel == "Download" -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Files.getContentUri("external")
+        }
 
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
