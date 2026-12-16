@@ -63,21 +63,44 @@ object Bridge {
 
     fun selectFolder(ctx: Context, f: Folder) { prefs(ctx).edit().putString("folder", f.name).apply() }
 
-    /** Custom folder relative path with trailing slash, e.g. "DCIM/Screen recordings/". */
-    fun customPath(ctx: Context): String = prefs(ctx).getString("custom_path", "") ?: ""
-    fun customName(ctx: Context): String = prefs(ctx).getString("custom_name", "") ?: ""
+    /**
+     * Each of the three folder slots has its own editable path + name.
+     * Download and Screenshots start with their defaults; the third slot
+     * starts empty and is added by the first long-press.
+     */
+    private fun slotKey(f: Folder) = when (f) {
+        Folder.DOWNLOAD -> "slot_download"
+        Folder.SCREENSHOTS -> "slot_shots"
+        Folder.CUSTOM -> "custom"
+    }
 
-    fun setCustom(ctx: Context, relPath: String, name: String) {
+    fun slotPath(ctx: Context, f: Folder): String =
+        prefs(ctx).getString(slotKey(f) + "_path", null) ?: when (f) {
+            Folder.DOWNLOAD -> Folder.DOWNLOAD.dstRel
+            Folder.SCREENSHOTS -> Folder.SCREENSHOTS.dstRel
+            Folder.CUSTOM -> ""
+        }
+
+    fun slotName(ctx: Context, f: Folder): String =
+        prefs(ctx).getString(slotKey(f) + "_name", null) ?: when (f) {
+            Folder.CUSTOM -> ""
+            else -> f.label
+        }
+
+    fun setSlot(ctx: Context, f: Folder, relPath: String, name: String) {
         prefs(ctx).edit()
-            .putString("custom_path", relPath)
-            .putString("custom_name", name)
-            .putString("folder", Folder.CUSTOM.name)
+            .putString(slotKey(f) + "_path", relPath)
+            .putString(slotKey(f) + "_name", name)
+            .putString("folder", f.name)
             .apply()
     }
 
+    fun customPath(ctx: Context): String = slotPath(ctx, Folder.CUSTOM)
+    fun customName(ctx: Context): String = slotName(ctx, Folder.CUSTOM)
+
     /**
      * Normalize a user-typed folder into a MediaStore relative path with a
-     * trailing slash, or null when it is not usable. Accepts "DCIM/Foo",
+     * trailing slash, or null when it is not usable. Accepts "Download/Foo",
      * "/sdcard/DCIM/Foo" and "/storage/emulated/0/DCIM/Foo".
      */
     fun normalizePath(input: String): String? {
@@ -88,18 +111,17 @@ object Bridge {
         return "$p/"
     }
 
-    fun spec(ctx: Context): Spec = when (currentFolder(ctx)) {
-        Folder.CUSTOM -> {
-            val path = customPath(ctx).ifEmpty { Folder.DOWNLOAD.dstRel }
-            val name = customName(ctx).ifEmpty { path.trim('/').substringAfterLast('/') }
-            Spec(name, "relative_path='${path.replace("'", "''")}'", path, false)
-        }
-        Folder.SCREENSHOTS -> Spec(
-            Folder.SCREENSHOTS.label, Folder.SCREENSHOTS.srcWhere, Folder.SCREENSHOTS.dstRel, true
-        )
-        Folder.DOWNLOAD -> Spec(
-            Folder.DOWNLOAD.label, Folder.DOWNLOAD.srcWhere, Folder.DOWNLOAD.dstRel, false
-        )
+    fun spec(ctx: Context): Spec {
+        val f = currentFolder(ctx)
+        val path = slotPath(ctx, f).ifEmpty { Folder.DOWNLOAD.dstRel }
+        val name = slotName(ctx, f).ifEmpty { path.trim('/').substringAfterLast('/') }
+        // The untouched Screenshots slot also matches DCIM/Screenshots and
+        // takes images only; once its path is edited it behaves like any
+        // other folder and takes everything.
+        val isShots = f == Folder.SCREENSHOTS && path == Folder.SCREENSHOTS.dstRel
+        val where = if (isShots) Folder.SCREENSHOTS.srcWhere
+                    else "relative_path='${path.replace("'", "''")}'"
+        return Spec(name, where, path, isShots)
     }
 
     fun folderLabel(ctx: Context): String = spec(ctx).label

@@ -309,7 +309,7 @@ class MainActivity : Activity() {
             setTextColor(cText)
         })
         howCard.addView(TextView(this).apply {
-            this.text = "To: share any file to Connector, or tap \"To\" to move the newest files of the selected folder.\n\nFrom: tap \"From\" (or use the widget / Quick Settings tile) to move the newest files from the other profile.\n\nThe number sets how many of the newest files move each time.\n\nLong-press the folder button to use any folder you like: enter its path, give it a name, and it joins the Download / Screenshots rotation."
+            this.text = "To: share any file to Connector, or tap \"To\" to move the newest files of the selected folder.\n\nFrom: tap \"From\" (or use the widget / Quick Settings tile) to move the newest files from the other profile.\n\nThe number sets how many of the newest files move each time.\n\nLong-press the folder button to add a third folder with any path and name; long-press again to edit the folder shown."
             textSize = 14f
             setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
@@ -754,7 +754,11 @@ class MainActivity : Activity() {
             setOnClickListener { toggleFolder() }
             setOnLongClickListener {
                 Haptics.blip(this@MainActivity)
-                askCustomPath()
+                // First long-press adds the third path; after that, a
+                // long-press edits the slot currently shown.
+                val target = if (Bridge.customPath(this@MainActivity).isEmpty())
+                    Folder.CUSTOM else Bridge.currentFolder(this@MainActivity)
+                askSlotPath(target)
                 true
             }
         }
@@ -774,16 +778,17 @@ class MainActivity : Activity() {
     }
 
     /** Long-press on the folder button: path first, then a display name. */
-    private fun askCustomPath() {
+    private fun askSlotPath(target: Folder) {
+        val adding = target == Folder.CUSTOM && Bridge.customPath(this).isEmpty()
         val input = EditText(this).apply {
-            hint = "DCIM/Screen recordings"
-            setText(Bridge.customPath(this@MainActivity).trim('/'))
+            hint = "Download"
+            setText(Bridge.slotPath(this@MainActivity, target).trim('/'))
             setSelection(text.length)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         AlertDialog.Builder(this)
-            .setTitle("Custom folder path")
-            .setMessage("Relative to internal storage, e.g. DCIM/Screen recordings. " +
+            .setTitle(if (adding) "Add a folder path" else "Edit ${Bridge.slotName(this, target)} path")
+            .setMessage("Relative to internal storage, e.g. Download. " +
                 "Files move between this same folder in both profiles.")
             .setView(input)
             .setPositiveButton("Next") { _, _ ->
@@ -791,17 +796,17 @@ class MainActivity : Activity() {
                 if (rel == null) {
                     Toast.makeText(this, "That path does not look usable", Toast.LENGTH_SHORT).show()
                 } else {
-                    askCustomName(rel)
+                    askSlotName(target, rel)
                 }
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun askCustomName(rel: String) {
+    private fun askSlotName(target: Folder, rel: String) {
         val input = EditText(this).apply {
             hint = rel.trim('/').substringAfterLast('/')
-            setText(Bridge.customName(this@MainActivity))
+            setText(Bridge.slotName(this@MainActivity, target))
             setSelection(text.length)
             inputType = InputType.TYPE_CLASS_TEXT
         }
@@ -813,11 +818,11 @@ class MainActivity : Activity() {
                 val name = input.text.toString().trim()
                     .ifEmpty { rel.trim('/').substringAfterLast('/') }
                 val cur = Bridge.currentFolder(this)
-                Bridge.setCustom(this, rel, name)
-                showFolder(cur, Folder.CUSTOM)
+                Bridge.setSlot(this, target, rel, name)
+                showFolder(cur, target)
                 Toast.makeText(this, "$name \u2192 $rel", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("Back") { _, _ -> askCustomPath() }
+            .setNegativeButton("Back") { _, _ -> askSlotPath(target) }
             .show()
     }
 
