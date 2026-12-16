@@ -13,6 +13,9 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
@@ -309,7 +312,7 @@ class MainActivity : Activity() {
             setTextColor(cText)
         })
         howCard.addView(TextView(this).apply {
-            this.text = "To: share any file to Connector, or tap \"To\" to move the newest files of the selected folder.\n\nFrom: tap \"From\" (or use the widget / Quick Settings tile) to move the newest files from the other profile.\n\nThe number sets how many of the newest files move each time.\n\nLong-press the folder button to add a third folder with any path and name; long-press again to edit the folder shown."
+            this.text = "To: share any file to Connector, or tap \"To\" to move the newest files of the selected folder.\n\nFrom: tap \"From\" (or use the widget / Quick Settings tile) to move the newest files from the other profile.\n\nThe number sets how many of the newest files move each time.\n\nLong-press the folder button to add, edit or remove folders (up to three), each with any path and name."
             textSize = 14f
             setTextColor(cSub)
             setPadding(0, dp(8), 0, 0)
@@ -332,9 +335,11 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
                 setOnClickListener {
                     wiggle()
+                    Haptics.blip(this@MainActivity)
+                    bugChirp()
                     val cm = getSystemService(ClipboardManager::class.java)
                     cm.setPrimaryClip(ClipData.newPlainText("Connector log", Bridge.fullLog(this@MainActivity)))
-                    Toast.makeText(this@MainActivity, "Logs copied", Toast.LENGTH_SHORT).show()
+                    typer.enqueue("$ Logs copied", green, segsFor("$ Logs copied"))
                 }
             })
         })
@@ -380,6 +385,51 @@ class MainActivity : Activity() {
         setPadding(dp(20), dp(18), dp(20), dp(18))
         background = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(cCard) }
         layoutParams = LinearLayout.LayoutParams(-1, -2)
+    }
+
+    /** A tiny two-note bug chirp, synthesized so no audio asset is needed. */
+    private fun bugChirp() {
+        Thread {
+            try {
+                val rate = 44100
+                val frames = (rate * 0.22).toInt()
+                val buf = ShortArray(frames)
+                var phase = 0.0
+                for (i in 0 until frames) {
+                    val t = i.toDouble() / rate
+                    val (freq, amp) = when {
+                        t < 0.09 -> (1600 + 900 * (t / 0.09)) to kotlin.math.sin(Math.PI * t / 0.09)
+                        t < 0.11 -> 0.0 to 0.0
+                        else -> (2100 + 900 * ((t - 0.11) / 0.11)) to
+                            kotlin.math.sin(Math.PI * (t - 0.11) / 0.11)
+                    }
+                    phase += 2 * Math.PI * freq / rate
+                    buf[i] = (kotlin.math.sin(phase) * amp * 0.25 * Short.MAX_VALUE).toInt().toShort()
+                }
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(rate)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(buf.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(buf, 0, buf.size)
+                track.play()
+                Thread.sleep(350)
+                track.release()
+            } catch (_: Throwable) {
+            }
+        }.start()
     }
 
     /** Credits + GitHub link, centered under the cards. */
@@ -754,11 +804,7 @@ class MainActivity : Activity() {
             setOnClickListener { toggleFolder() }
             setOnLongClickListener {
                 Haptics.blip(this@MainActivity)
-                // First long-press adds the third path; after that, a
-                // long-press edits the slot currently shown.
-                val target = if (Bridge.customPath(this@MainActivity).isEmpty())
-                    Folder.CUSTOM else Bridge.currentFolder(this@MainActivity)
-                askSlotPath(target)
+                askSlotPath(Bridge.currentFolder(this@MainActivity))
                 true
             }
         }
@@ -767,46 +813,79 @@ class MainActivity : Activity() {
 
     private fun toggleFolder() {
         val cur = Bridge.currentFolder(this)
-        val hasCustom = Bridge.customPath(this).isNotEmpty()
-        val next = when (cur) {
-            Folder.DOWNLOAD -> Folder.SCREENSHOTS
-            Folder.SCREENSHOTS -> if (hasCustom) Folder.CUSTOM else Folder.DOWNLOAD
-            Folder.CUSTOM -> Folder.DOWNLOAD
-        }
+        val slots = Bridge.enabledSlots(this)
+        val next = slots[(slots.indexOf(cur) + 1) % slots.size]
         Bridge.selectFolder(this, next)
         showFolder(cur, next)
     }
 
     /** Long-press on the folder button: path first, then a display name. */
-    private fun askSlotPath(target: Folder) {
-        val adding = target == Folder.CUSTOM && Bridge.customPath(this).isEmpty()
+    private fun askSlotPath(target: Folder, adding: Boolean = false) {
         val input = EditText(this).apply {
             hint = "Download"
-            setText(Bridge.slotPath(this@MainActivity, target).trim('/'))
+            if (!adding) setText(Bridge.slotPath(this@MainActivity, target).trim('/'))
             setSelection(text.length)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
-        AlertDialog.Builder(this)
+        lateinit var dialog: AlertDialog
+        fun smallButton(label: String, color: Int, onClick: () -> Unit) =
+            TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(color)
+                setPadding(dp(4), dp(10), dp(4), dp(2))
+                isClickable = true
+                setOnClickListener { dialog.dismiss(); onClick() }
+            }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), 0)
+            addView(input)
+            if (!adding) {
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(smallButton("Remove", red) {
+                        val name = Bridge.slotName(this@MainActivity, target)
+                        Bridge.removeSlot(this@MainActivity, target)
+                        showFolder(target, Bridge.currentFolder(this@MainActivity))
+                        Toast.makeText(this@MainActivity, "Removed $name", Toast.LENGTH_SHORT).show()
+                    })
+                    addView(View(this@MainActivity).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                    })
+                    Bridge.emptySlot(this@MainActivity)?.let { empty ->
+                        addView(smallButton("Add new folder", primary) {
+                            askSlotPath(empty, adding = true)
+                        })
+                    }
+                })
+            }
+        }
+        dialog = AlertDialog.Builder(this)
             .setTitle(if (adding) "Add a folder path" else "Edit ${Bridge.slotName(this, target)} path")
             .setMessage("Relative to internal storage, e.g. Download. " +
                 "Files move between this same folder in both profiles.")
-            .setView(input)
+            .setView(body)
             .setPositiveButton("Next") { _, _ ->
                 val rel = Bridge.normalizePath(input.text.toString())
                 if (rel == null) {
                     Toast.makeText(this, "That path does not look usable", Toast.LENGTH_SHORT).show()
                 } else {
-                    askSlotName(target, rel)
+                    askSlotName(target, rel, adding)
                 }
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        dialog.show()
     }
 
-    private fun askSlotName(target: Folder, rel: String) {
+    private fun askSlotName(target: Folder, rel: String, adding: Boolean = false) {
+        // Suggest the last path segment as the button name for a new folder,
+        // e.g. Pictures/screenshots -> screenshots.
+        val suggested = rel.trim('/').substringAfterLast('/')
         val input = EditText(this).apply {
-            hint = rel.trim('/').substringAfterLast('/')
-            setText(Bridge.slotName(this@MainActivity, target))
+            hint = suggested
+            setText(if (adding) suggested else Bridge.slotName(this@MainActivity, target))
             setSelection(text.length)
             inputType = InputType.TYPE_CLASS_TEXT
         }
@@ -822,7 +901,7 @@ class MainActivity : Activity() {
                 showFolder(cur, target)
                 Toast.makeText(this, "$name \u2192 $rel", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("Back") { _, _ -> askSlotPath(target) }
+            .setNegativeButton("Back") { _, _ -> askSlotPath(target, adding) }
             .show()
     }
 

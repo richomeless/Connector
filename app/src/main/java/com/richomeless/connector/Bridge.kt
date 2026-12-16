@@ -57,9 +57,65 @@ object Bridge {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("log", Context.MODE_PRIVATE)
 
-    fun currentFolder(ctx: Context): Folder = try {
-        Folder.valueOf(prefs(ctx).getString("folder", "DOWNLOAD")!!)
-    } catch (_: Throwable) { Folder.DOWNLOAD }
+    fun currentFolder(ctx: Context): Folder {
+        val f = try {
+            Folder.valueOf(prefs(ctx).getString("folder", "DOWNLOAD")!!)
+        } catch (_: Throwable) { Folder.DOWNLOAD }
+        return if (slotEnabled(ctx, f)) f
+               else Folder.entries.firstOrNull { slotEnabled(ctx, it) } ?: Folder.DOWNLOAD
+    }
+
+    /**
+     * Which slots exist. A fresh install starts with Download only;
+     * Screenshots and a custom folder are added by long-press. Installs
+     * from before slots existed keep Download + Screenshots (+ custom).
+     */
+    fun slotEnabled(ctx: Context, f: Folder): Boolean {
+        val p = prefs(ctx)
+        if (!p.getBoolean("slots_v2", false)) {
+            val legacy = listOf("folder", "custom_path", "last", "history", "count")
+                .any { p.contains(it) }
+            p.edit()
+                .putBoolean("slots_v2", true)
+                .putBoolean("slot_download_enabled", true)
+                .putBoolean("slot_shots_enabled", legacy)
+                .putBoolean("custom_enabled", customPathRaw(ctx).isNotEmpty())
+                .apply()
+        }
+        return p.getBoolean(slotKey(f) + "_enabled", f == Folder.DOWNLOAD)
+    }
+
+    private fun customPathRaw(ctx: Context): String =
+        prefs(ctx).getString("custom_path", "") ?: ""
+
+    fun enabledSlots(ctx: Context): List<Folder> =
+        Folder.entries.filter { slotEnabled(ctx, it) }
+
+    /** First empty slot a new folder can be added into, if any. */
+    fun emptySlot(ctx: Context): Folder? =
+        listOf(Folder.CUSTOM, Folder.SCREENSHOTS, Folder.DOWNLOAD)
+            .firstOrNull { !slotEnabled(ctx, it) }
+
+    /** Remove a slot. The last remaining slot resets to plain Download. */
+    fun removeSlot(ctx: Context, f: Folder) {
+        val p = prefs(ctx)
+        if (enabledSlots(ctx).size <= 1) {
+            p.edit()
+                .putBoolean("slot_download_enabled", true)
+                .remove("slot_download_path").remove("slot_download_name")
+                .putString("folder", Folder.DOWNLOAD.name)
+                .apply()
+            return
+        }
+        p.edit()
+            .putBoolean(slotKey(f) + "_enabled", false)
+            .remove(slotKey(f) + "_path")
+            .remove(slotKey(f) + "_name")
+            .apply()
+        if (p.getString("folder", null) == f.name) {
+            selectFolder(ctx, enabledSlots(ctx).first())
+        }
+    }
 
     fun selectFolder(ctx: Context, f: Folder) { prefs(ctx).edit().putString("folder", f.name).apply() }
 
@@ -89,6 +145,7 @@ object Bridge {
 
     fun setSlot(ctx: Context, f: Folder, relPath: String, name: String) {
         prefs(ctx).edit()
+            .putBoolean(slotKey(f) + "_enabled", true)
             .putString(slotKey(f) + "_path", relPath)
             .putString(slotKey(f) + "_name", name)
             .putString("folder", f.name)
