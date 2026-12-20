@@ -84,7 +84,6 @@ class Typer(private val tv: TextView, private val box: View) : Choreographer.Fra
     }
 
     private fun start() {
-        Bridge.otherId(this)
         if (!running) {
             running = true
             lastNs = 0L
@@ -203,6 +202,7 @@ class MainActivity : Activity() {
         Shizuku.OnRequestPermissionResultListener { _, _ -> runOnUiThread { refresh() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Bridge.otherId(this)
         super.onCreate(savedInstanceState)
         window.decorView.setBackgroundColor(bg)
         window.attributes = window.attributes.apply {

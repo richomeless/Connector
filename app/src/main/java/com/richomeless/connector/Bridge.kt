@@ -222,7 +222,9 @@ object Bridge {
 
     /** Profiles on this device (id to name) via `pm list users`, or empty. */
     fun detectUsers(): List<Pair<Int, String>> = try {
-        val out = shell(arrayOf("pm", "list", "users"), quiet = true).out
+        val proc = newProcess(arrayOf("pm", "list", "users"), quiet = true)
+        val out = proc.inputStream.readBytes().toString(Charsets.UTF_8)
+        proc.waitFor()
         Regex("""UserInfo\{(\d+):([^:}]*):""").findAll(out)
             .map { it.groupValues[1].toInt() to it.groupValues[2].trim() }
             .filter { it.first != meId }
