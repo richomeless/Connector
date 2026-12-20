@@ -213,6 +213,7 @@ object Bridge {
     fun hasExplicitOtherId(ctx: Context): Boolean =
         prefs(ctx).getBoolean("other_id_explicit", false)
     private val other: String get() = if (meId == 0) otherIdCache.toString() else "0"
+    val otherIdValue: Int get() = if (meId == 0) otherIdCache else 0
 
     val meLabel: String get() = if (meId == 0) "Main (0)" else "Profile ($meId)"
     val otherLabel: String get() = if (meId == 0) "Profile ($other)" else "Main (0)"

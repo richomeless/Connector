@@ -267,13 +267,21 @@ class MainActivity : Activity() {
         statusCard.addView(grantBtn)
         root.addView(statusCard)
 
-        // Actions
-        root.addView(button("From ${Bridge.otherName}", primary, onPrimary) {
-            runAction("From ${Bridge.otherName}") { Bridge.pull(it) }
-        }.also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
-        root.addView(button("To ${Bridge.otherName}", tonal, onTonal) {
-            runAction("To ${Bridge.otherName}") { Bridge.pushNewest(it) }
-        })
+        // Actions: "From Profile 11" with the profile part in its color
+        val otherPart = if (Bridge.meId == 0) "Profile ${Bridge.otherIdValue}" else "Main"
+        val otherColor = if (Bridge.meId == 0) c10 else c0
+        fun actionLabel(verb: String): SpannableString {
+            val sp = SpannableString("$verb $otherPart")
+            sp.setSpan(ForegroundColorSpan(otherColor), verb.length + 1, sp.length, 0)
+            return sp
+        }
+        root.addView(button("From $otherPart", primary, onPrimary) {
+            runAction("From $otherPart") { Bridge.pull(it) }
+        }.apply { text = actionLabel("From") }
+            .also { (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(16) })
+        root.addView(button("To $otherPart", tonal, onTonal) {
+            runAction("To $otherPart") { Bridge.pushNewest(it) }
+        }.apply { text = actionLabel("To") })
 
         // Counter (how many newest files) + folder toggle
         root.addView(TextView(this).apply {
