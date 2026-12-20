@@ -84,6 +84,7 @@ class Typer(private val tv: TextView, private val box: View) : Choreographer.Fra
     }
 
     private fun start() {
+        Bridge.otherId(this)
         if (!running) {
             running = true
             lastNs = 0L
@@ -247,6 +248,13 @@ class MainActivity : Activity() {
             textSize = 15f
             typeface = Typeface.MONOSPACE
             setPadding(0, dp(4), 0, dp(20))
+            setOnClickListener { showProfilePicker() }
+        })
+        root.addView(TextView(this).apply {
+            text = "Tap the paths above to choose the other profile"
+            textSize = 12f
+            setTextColor(cSub)
+            setPadding(dp(4), 0, 0, dp(4))
         })
 
         // Status card
@@ -820,6 +828,52 @@ class MainActivity : Activity() {
     }
 
     /** Long-press on the folder button: path first, then a display name. */
+
+    /** Choose which profile (user id) files move to/from: 10, 11, 12... */
+    private var autoDetectDone = false
+
+    /** Auto-detect the other profile; ask only when there are several. */
+    private fun autoDetectProfile() {
+        if (autoDetectDone || !Bridge.ready()) return
+        autoDetectDone = true
+        Thread {
+            val options = Bridge.detectUsers()
+            if (options.isEmpty()) return@Thread
+            val current = Bridge.otherId(this)
+            when {
+                options.size == 1 && options[0].first != current -> {
+                    Bridge.setOtherId(this, options[0].first, explicit = false)
+                    runOnUiThread { recreate() }
+                }
+                options.size > 1 && !Bridge.hasExplicitOtherId(this) ->
+                    runOnUiThread { showProfilePicker() }
+            }
+        }.start()
+    }
+
+    private fun showProfilePicker() {
+        Thread {
+            val detected = if (Bridge.ready()) Bridge.detectUsers() else emptyList()
+            val options = if (detected.isNotEmpty()) detected
+                          else (10..13).map { it to "" }
+            runOnUiThread {
+                val current = Bridge.otherId(this)
+                val labels = options.map { (id, name) ->
+                    val base = if (name.isEmpty()) "Profile $id" else "Profile $id \u00B7 $name"
+                    if (id == current) "$base  \u2713" else base
+                }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle("Other profile")
+                    .setItems(labels) { _, which ->
+                        Bridge.setOtherId(this, options[which].first)
+                        recreate()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }.start()
+    }
+
     private fun askSlotPath(target: Folder, adding: Boolean = false) {
         val input = EditText(this).apply {
             hint = "Download"
@@ -946,6 +1000,7 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
+        autoDetectProfile()
         val ready = Bridge.ready()
         val label = if (ready) "Shizuku ready" else "Shizuku not running or not granted"
         val s = SpannableString("\u25CF  $label")

@@ -185,6 +185,7 @@ object Bridge {
 
     /** Load the selected folder + spec before an operation. */
     private fun loadFolder(ctx: Context) {
+        otherId(ctx)
         folder = currentFolder(ctx)
         spec = spec(ctx)
     }
@@ -195,16 +196,38 @@ object Bridge {
 
     private fun pullWhere() = "${spec.srcWhere} AND is_pending=0 AND is_trashed=0"
 
-    /** User id this copy of the app is running in (0 = main, 10 = Secure Folder). */
-    private val meId: Int get() = android.os.Process.myUid() / 100000
+    /** User id this copy of the app is running in (0 = main). */
+    val meId: Int get() = android.os.Process.myUid() / 100000
     private val me: String get() = meId.toString()
-    private val other: String get() = if (meId == 0) "10" else "0"
 
-    val meLabel: String get() = if (meId == 0) "Main (0)" else "Secure Folder ($meId)"
-    val otherLabel: String get() = if (meId == 0) "Secure Folder (10)" else "Main (0)"
+    // The other profile's user id: 10 on many phones (Secure Folder), but
+    // 11+ on others (work profile etc.), so it is user-selectable.
+    @Volatile private var otherIdCache = 10
+    fun otherId(ctx: Context): Int =
+        prefs(ctx).getInt("other_id", 10).also { otherIdCache = it }
+    fun setOtherId(ctx: Context, id: Int, explicit: Boolean = true) {
+        otherIdCache = id
+        prefs(ctx).edit().putInt("other_id", id)
+            .putBoolean("other_id_explicit", explicit).apply()
+    }
+    fun hasExplicitOtherId(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("other_id_explicit", false)
+    private val other: String get() = if (meId == 0) otherIdCache.toString() else "0"
+
+    val meLabel: String get() = if (meId == 0) "Main (0)" else "Profile ($meId)"
+    val otherLabel: String get() = if (meId == 0) "Profile ($other)" else "Main (0)"
     val meStorage: String get() = "/emulated/$meId"
     val otherStorage: String get() = "/emulated/$other"
-    val otherName: String get() = if (meId == 0) "Secure Folder" else "Main"
+    val otherName: String get() = if (meId == 0) "other profile" else "Main"
+
+    /** Profiles on this device (id to name) via `pm list users`, or empty. */
+    fun detectUsers(): List<Pair<Int, String>> = try {
+        val out = shell(arrayOf("pm", "list", "users"), quiet = true).out
+        Regex("""UserInfo\{(\d+):([^:}]*):""").findAll(out)
+            .map { it.groupValues[1].toInt() to it.groupValues[2].trim() }
+            .filter { it.first != meId }
+            .toList()
+    } catch (_: Throwable) { emptyList() }
 
     /** Receives every command / step as it runs, for the animated result view. */
     @Volatile var onLine: ((String) -> Unit)? = null
