@@ -185,7 +185,7 @@ object Bridge {
 
     /** Load the selected folder + spec before an operation. */
     private fun loadFolder(ctx: Context) {
-        loadFolder(ctx)
+        folder = currentFolder(ctx)
         spec = spec(ctx)
     }
 
