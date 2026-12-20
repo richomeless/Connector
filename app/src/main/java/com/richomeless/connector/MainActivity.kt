@@ -983,7 +983,7 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- result coloring
 
-    private fun userColor(id: String): Int? = when (id) { "0" -> c0; "10" -> c10; else -> null }
+    private fun userColor(id: String): Int = if (id == "0") c0 else c10
     private fun storageColor(storage: String): Int = if (storage.endsWith("/0")) c0 else c10
 
     /** Red "$" at the start of every command; only "--user N" and "/emulated/N" get the profile color. */

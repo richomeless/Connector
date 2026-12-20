@@ -162,7 +162,7 @@ object Bridge {
      */
     fun normalizePath(input: String): String? {
         var p = input.trim().replace('\\', '/')
-        p = p.removePrefix("/storage/emulated/0/").removePrefix("/storage/emulated/10/")
+        p = p.replace(Regex("^/storage/emulated/\\d+/"), "")
             .removePrefix("/sdcard/").trim('/')
         if (p.isEmpty() || p.contains("..") || p.contains('\'') || p.contains('"')) return null
         return "$p/"
@@ -376,7 +376,7 @@ object Bridge {
         if (!ready()) return "Shizuku is not ready"
         return try {
             val p = newProcess(
-                arrayOf("pm", "install", "-r", "--user", "0", "-S", file.length().toString()),
+                arrayOf("pm", "install", "-r", "--user", me, "-S", file.length().toString()),
                 quiet = true
             )
             var err = ""
